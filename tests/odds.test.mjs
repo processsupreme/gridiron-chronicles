@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { buildLeague, playoffRace } from '../js/league.js';
 import { playoffOdds, oddsBoard, oddsText, MODEL } from '../js/odds.js';
-import { weekStory, resultNote, stakesNote } from '../js/insights.js';
-import { rosterOutlook, availability, bestLineup } from '../js/rosters.js';
+import { weekStory, resultNote, stakesNote, lineupNote } from '../js/insights.js';
+import { rosterOutlook, availability, bestLineup, lineupSet } from '../js/rosters.js';
 
 const require = createRequire(import.meta.url);
 const { makeFixture } = require('../tools/make-fixture.js');
@@ -191,6 +191,56 @@ finished.forEach(S => {
   ok('forecast: the depleted team is less likely to win its games', a.games.every((g, i) => g.p < b.games[i].p - 0.03), a.games.map(g => g.p.toFixed(2)) + ' vs ' + b.games.map(g => g.p.toFixed(2)));
   ok('forecast: and less likely to make the playoffs', a.playoffs < b.playoffs && a.roster === hurtTeam && b.roster === null, a.playoffs + ' vs ' + b.playoffs);
   ok('forecast: past weeks are replayed without today\'s rosters', playoffOdds(S, { through: 9 }).rows.every(r => r.roster === null));
+}
+
+// ── 5c. A week closed on Monday night, before Yahoo rolls the league over ──
+// The feed marks the week's games final once every NFL game has ended, while
+// Yahoo still calls it the current week. That must read exactly like Tuesday
+// morning, when Yahoo has moved on to the next week and nothing else changed.
+{
+  const slots = [{ pos: 'QB', count: 1 }, { pos: 'RB', count: 2 }];
+  const pl = (name, pos, avg, status = '') => ({ key: name, name, pos, elig: [pos], nfl: 'KC', bye: null, status, note: '', slot: pos, pts: Array(12).fill(avg) });
+  const rolled = makeFixture({ week: 13, phase: 'pre', source: { seasons: archive } }).season;
+  const teams = rolled.standings.map((t, i) => ({ team_key: t.team_key, players: [pl(i + ' QB', 'QB', 18 + i, i === 3 ? 'O' : ''), pl(i + ' QB2', 'QB', 9), pl(i + ' RB1', 'RB', 14), pl(i + ' RB2', 'RB', 10 + i, i === 5 ? 'Q' : '')] }));
+  // The roster feed names Yahoo's current week: still 12 on Monday night, 13 on Tuesday.
+  const rosters = week => ({ season: rolled.season, league_key: rolled.league_key, week, through: 12, start_week: 1, slots, teams });
+  const build = (season, week) => buildLeague([...archive, { ...season, rosters: rosters(week) }]).season(2026);
+  const tue = build(rolled, 13), mon = build({ ...rolled, current_week: 12 }, 12);
+  ok('closed week: fixture has Yahoo odds for next week and none in progress', rolled.matchups.filter(m => m.week === 13).every(m => m.status === 'preevent' && m.team1.win_prob != null) && rolled.matchups.filter(m => m.week === 12).every(m => m.status === 'postevent'));
+  ok('closed week: counts as played, nothing live', mon.lastPlayedWeek === 12 && !mon.liveNow && !mon.weekUnderway && mon.currentWeek === 12);
+  const a = oddsBoard(mon), b = oddsBoard(tue);
+  const same = (x, y) => x.playoffs === y.playoffs && x.bye === y.bye && x.clinched === y.clinched && x.eliminated === y.eliminated && JSON.stringify(x.games.map(g => [g.week, g.opp.key, g.p])) === JSON.stringify(y.games.map(g => [g.week, g.opp.key, g.p]));
+  ok('closed week: the odds are the ones Tuesday morning will show', a.rows.length === 12 && a.rows.every(r => same(r, b.byKey.get(r.key)) && same(r.was, b.rows.find(x => x.key === r.key).was)), a.rows.map(r => r.playoffs.toFixed(3) + '/' + b.byKey.get(r.key).playoffs.toFixed(3)).join(' '));
+  ok('closed week: arrows measure from the week just finished', a.sinceWeek === 12 && b.sinceWeek === 12 && a.nextWeek === 13 && a.rosterWeek === 13);
+  ok('closed week: next week uses Yahoo\'s number as well as ours', a.rows.some(r => { const o = playoffOdds(mon, { market: false }).byKey.get(r.key); return Math.abs(o.games[0].p - r.games[0].p) > 0.005; }));
+  const hurt = a.rows.find(r => r.key === teams[3].team_key).roster;
+  const sunday = buildLeague([...archive, { ...makeFixture({ week: 12, phase: 'mid', source: { seasons: archive } }).season, rosters: rosters(12) }]).season(2026);
+  ok('closed week: while the week is still being played, an "out" tag is about this week', rosterOutlook(sunday).byKey.get(teams[3].team_key).hurt[0].chance > 0.3);
+  ok('closed week: an "out" tag is read as being about next week', hurt.hurt.length === 1 && hurt.hurt[0].chance === 0 && hurt.cost > 0, JSON.stringify(hurt.hurt));
+  // The recap of the week just finished quotes the same before-and-after numbers as the odds table.
+  const st = weekStory(buildLeague([...archive, { ...rolled, current_week: 12, rosters: rosters(12) }]), mon, 12);
+  const movers = st.movers || [];
+  ok('closed week: the recap\'s before-and-after odds are the odds table\'s', movers.length > 0 && movers.every(m => { const r = a.rows.find(x => x.key === m.team.key); return !!r && m.from === oddsText(r.was.playoffs, r.was.clinched || r.was.eliminated) && m.to === oddsText(r.playoffs, r.clinched || r.eliminated); }), JSON.stringify(movers.map(m => [m.team && m.team.name, m.from, m.to])));
+
+  // Yahoo's pregame win chance reads the lineup as it stands. With a starting
+  // spot empty (or a starter on a bye, or ruled out) it is rating a lineup
+  // nobody will field, so the forecast leaves it out until both are set.
+  const full = [pl('q', 'QB', 18), pl('r1', 'RB', 14), pl('r2', 'RB', 10)];
+  ok('lineups: every spot filled is set', lineupSet(full, slots, 13, 13));
+  ok('lineups: an empty starting spot is not', !lineupSet([full[0], full[1], { ...full[2], slot: 'BN' }], slots, 13, 13));
+  ok('lineups: a starter on a bye is not', !lineupSet([full[0], full[1], { ...full[2], bye: 13 }], slots, 13, 13) && lineupSet([full[0], full[1], { ...full[2], bye: 12 }], slots, 13, 13));
+  ok('lineups: a starter ruled out or on IR is not, a questionable one is', !lineupSet([{ ...full[0], status: 'O' }, full[1], full[2]], slots, 13, 13) && !lineupSet([{ ...full[0], status: 'IR' }, full[1], full[2]], slots, 13, 13) && lineupSet([{ ...full[0], status: 'Q' }, full[1], full[2]], slots, 13, 13));
+  ok('lineups: a benched player covers nothing', !lineupSet([full[0], full[1], { ...full[2], slot: 'BN' }, { ...pl('r3', 'RB', 9), slot: 'BN' }], slots, 13, 13));
+  const g13 = tue.games.filter(g => g.kind === 'reg' && g.week === 13), lazy = g13[0].a.key;
+  const benched = { ...rosters(13), teams: teams.map(t => (t.team_key === lazy ? { ...t, players: t.players.map(p => (p.pos === 'RB' ? { ...p, slot: 'BN' } : p)) } : t)) };
+  const half = buildLeague([...archive, { ...rolled, rosters: benched }]).season(2026);
+  const hb = playoffOdds(half), plainHalf = playoffOdds(half, { market: false });
+  const pOf = (o, g) => o.byKey.get(g.a.key).games.find(x => x.id === g.id);
+  ok('lineups: every team in the fixture has one set, bar the one that benched its backs', [...rosterOutlook(tue).byKey.values()].every(o => o.set) && [...rosterOutlook(half).byKey].every(([k, o]) => o.set === (k !== lazy)));
+  ok('lineups: the game with an unset lineup goes by rosters alone', pOf(hb, g13[0]).yahoo === false && pOf(hb, g13[0]).p === pOf(plainHalf, g13[0]).p, pOf(hb, g13[0]).p + ' vs ' + pOf(plainHalf, g13[0]).p);
+  ok('lineups: the other games still count Yahoo\'s number', g13.slice(1).every(g => pOf(hb, g).yahoo === true && pOf(hb, g).p === pOf(b, g).p));
+  ok('lineups: the card says which team is not set, and only on that game', /has not finished setting a Week 13 lineup/.test(lineupNote(half, g13[0])) && g13.slice(1).every(g => lineupNote(half, g) === '') && g13.every(g => lineupNote(tue, g) === ''), lineupNote(half, g13[0]));
+  ok('lineups: with no rosters Yahoo\'s number is taken as it is', (() => { const bare = buildLeague([...archive, rolled]).season(2026); const o = playoffOdds(bare), q = playoffOdds(bare, { market: false }); return g13.every(g => pOf(o, g).yahoo === true) && g13.some(g => Math.abs(pOf(o, g).p - pOf(q, g).p) > 0.005) && g13.every(g => lineupNote(bare, g) === ''); })());
 }
 
 // ── 6. Every finished week of every season tells a clean story ──

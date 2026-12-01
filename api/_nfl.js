@@ -46,15 +46,27 @@ function parseNflScoreboard(json) {
   return out;
 }
 
-/** One regular-season week of the current NFL season, or null if the feed can't be had quickly. */
-async function fetchNflWeek(week) {
+/** True only when the feed is for exactly this season and week and every game
+ *  on it has been played to a finish. Anything unexpected (a postponed game, a
+ *  missing field, the wrong week) is a "no": the caller then waits for Yahoo. */
+function nflWeekIsFinal(json, season, week) {
+  if (!json || !json.season || !json.week) return false;
+  if (json.season.type !== 2 || json.season.year !== season || json.week.number !== week) return false;
+  if (!Array.isArray(json.events) || !json.events.length) return false;
+  return json.events.every(ev => {
+    const comp = ev && ev.competitions && ev.competitions[0];
+    const type = comp && comp.status && comp.status.type;
+    return !!type && type.completed === true && type.name === 'STATUS_FINAL';
+  });
+}
+
+/** The raw scoreboard for one regular-season week, or null if it can't be had quickly. */
+async function fetchScoreboard(week) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 4000);
   try {
     const resp = await fetch(SCOREBOARD + '?seasontype=2&week=' + encodeURIComponent(week), { signal: ctl.signal, headers: { Accept: 'application/json' } });
-    if (!resp.ok) return null;
-    const games = parseNflScoreboard(await resp.json());
-    return Object.keys(games).length ? games : null;
+    return resp.ok ? await resp.json() : null;
   } catch (e) {
     return null;
   } finally {
@@ -62,4 +74,25 @@ async function fetchNflWeek(week) {
   }
 }
 
-module.exports = { fetchNflWeek, parseNflScoreboard };
+/** One regular-season week of the current NFL season, or null if the feed can't be had quickly. */
+async function fetchNflWeek(week) {
+  const games = parseNflScoreboard(await fetchScoreboard(week));
+  return Object.keys(games).length ? games : null;
+}
+
+// A week that has ended stays ended, so a warm function asks once.
+const _final = new Set(); // "season|week"
+
+/** Has every NFL game of this week ended? False whenever that can't be confirmed. */
+async function fetchWeekFinal(season, week) {
+  const id = season + '|' + week;
+  if (_final.has(id)) return true;
+  // One more try if the feed didn't answer: a blip here would leave the week
+  // open on this request and closed on the next.
+  const json = (await fetchScoreboard(week)) || (await fetchScoreboard(week));
+  if (!nflWeekIsFinal(json, season, week)) return false;
+  _final.add(id);
+  return true;
+}
+
+module.exports = { fetchNflWeek, fetchWeekFinal, parseNflScoreboard, nflWeekIsFinal };

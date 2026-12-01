@@ -5,7 +5,7 @@
 // every line is derived, so it stays true as the league changes.
 
 import { series, playoffRace, weekAwards, ordinal, CLOSE_MARGIN } from './league.js';
-import { playoffOdds, oddsText, FORECAST_FROM_WEEK } from './odds.js';
+import { playoffOdds, oddsBoard, oddsText, FORECAST_FROM_WEEK } from './odds.js';
 
 const pts = n => n.toFixed(n % 1 === 0 ? 1 : 2).replace(/(\.\d)0$/, '$1');
 const rec = (w, l, t) => w + '–' + l + (t ? '–' + t : '');
@@ -292,7 +292,12 @@ function weekFacts(L, S, week) {
     raceNow = playoffRace(S, { through: week });
     const lastWeek = raceNow.left.length === 0;
     const hasOdds = week >= FORECAST_FROM_WEEK, forecast = hasOdds && !lastWeek;
-    const ob = hasOdds ? playoffOdds(S, { through: week - 1 }) : null, oa = hasOdds ? playoffOdds(S, { through: week }) : null;
+    // The latest week is told with the very numbers in the odds table beside it
+    // (today's rosters on both sides of the week). Older weeks are replayed
+    // from the scores alone, since nobody recorded who was hurt back then.
+    const board = hasOdds ? oddsBoard(S) : null, latest = !!board && board.sinceWeek === week;
+    const ob = !hasOdds ? null : latest ? { byKey: new Map(board.rows.map(r => [r.key, r.was])) } : playoffOdds(S, { through: week - 1 });
+    const oa = !hasOdds ? null : latest ? board : playoffOdds(S, { through: week });
     // Every team's playoff odds on either side of the week, for the score cards.
     if (hasOdds) raceNow.rows.forEach(r => {
       const was = ob.byKey.get(r.key), is = oa.byKey.get(r.key);
@@ -316,7 +321,7 @@ function weekFacts(L, S, week) {
       if (!forecast) return;
       const was = ob.byKey.get(r.key), is = oa.byKey.get(r.key), d = is.playoffs - was.playoffs;
       const from = oddsText(was.playoffs, was.clinched || was.eliminated), to = oddsText(is.playoffs, is.clinched || is.eliminated);
-      if (Math.abs(d) >= 0.05) out.movers.push({ team: r.team, name: n, from, to, delta: d });
+      if (Math.abs(d) >= 0.05) out.movers.push({ team: r.team, name: n, from, to, delta: d, was: was.playoffs, now: is.playoffs });
       if (!settled && Math.abs(d) >= ODDS_SWING) {
         add(30 + Math.abs(d) * 100, g, poss(n) + ' playoff odds ' + (d > 0 ? 'jump' : 'sink') + ' to ' + to,
           poss(n) + ' playoff odds ' + (d > 0 ? 'rose' : 'fell') + ' from ' + from + ' to ' + to + '.', { odds: true });
@@ -499,6 +504,21 @@ export function stakesNote(S, g) {
   if (ra.eliminated && rb.eliminated) return 'Both teams are out of the playoff race.';
   if (ra.clinchedBye && rb.clinchedBye) return 'Both teams have clinched a first-round bye.';
   return [stakeLine(odds, ra, g), stakeLine(odds, rb, g)].filter(Boolean).join(' ');
+}
+
+/** Before kickoff: says so when Yahoo's win chance is reading an unfinished lineup
+ *  (a starting spot empty, or filled by a player on a bye or ruled out), which is
+ *  when the forecast leaves Yahoo's number out and goes by the rosters alone. */
+export function lineupNote(S, g) {
+  if (g.played || g.underway || S.regDone || g.kind !== 'reg' || g.a.prob == null || g.b.prob == null) return '';
+  if (S.lastPlayedWeek < FORECAST_FROM_WEEK) return '';
+  const odds = playoffOdds(S);
+  const rows = [odds.byKey.get(g.a.key), odds.byKey.get(g.b.key)];
+  const mine = rows[0] && rows[0].games.find(x => x.id === g.id);
+  if (!mine || mine.yahoo || g.week !== odds.nextWeek) return '';
+  const unset = rows.filter(r => r && r.roster && r.roster.set === false).map(r => shortName(r.team.name));
+  if (!unset.length) return '';
+  return unset.join(' and ') + (unset.length > 1 ? ' have' : ' has') + ' not finished setting a Week ' + g.week + ' lineup, so Yahoo’s win chance above will move. Until then our odds go by the rosters alone.';
 }
 
 /** After a finished week: the game next week with the most riding on it. */

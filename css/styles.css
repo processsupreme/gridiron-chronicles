@@ -183,6 +183,7 @@ ul, ol { list-style: none; }
 .note.result::before { content: 'Recap'; background: var(--yellow); }
 .note.stakes::before { content: 'Stakes'; background: var(--red); color: var(--white); }
 .note.impact::before { content: 'Impact'; background: var(--red); color: var(--white); }
+.note.lineups::before { content: 'Lineups'; }
 .game .note + .note { padding-top: 0; }
 
 /* ── Matchup page: two lineups, player by player ────────── */

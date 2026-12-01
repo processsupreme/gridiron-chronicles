@@ -87,8 +87,9 @@ function normalizeSeason(raw, nameToFid) {
     const winner = !played || tie ? null : (m.winner_team_key || (ap > bp ? A.key : B.key));
     const side = (T, raw, pts) => ({ key: T.key, name: T.name, fid: T.fid, nick: T.nick, pts,
       proj: raw.projected ?? null, prob: raw.win_prob ?? null });
-    // Being played right now. Nothing is a result until Yahoo marks it final:
-    // its "100%" win probability is rounded, so it is never treated as one.
+    // Being played right now. Nothing is a result until the feed marks it final
+    // (Yahoo closed the week, or every NFL game of the week has ended): a
+    // "100%" win probability alone is rounded, so it is never treated as one.
     const underway = !played && status === 'midevent' && (ap > 0 || bp > 0);
     games.push({
       id: year + ':' + m.week + ':' + pairKey(A.key, B.key),

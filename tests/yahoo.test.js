@@ -202,5 +202,53 @@ const leagueJson = { fantasy_content: { league: [
     assert.deepStrictEqual(parseNflScoreboard(null), {});
   });
 
+  // ── Closing a week once its last NFL game has ended ──
+  await test('a week is over only when every NFL game on the right scoreboard is final', () => {
+    const { nflWeekIsFinal } = require('../api/_nfl');
+    const ev = (name, completed) => ({ competitions: [{ status: { type: { name, completed, state: completed ? 'post' : 'in' } } }] });
+    const board = (events, week = 12, year = 2026, type = 2) => ({ season: { year, type }, week: { number: week }, events });
+    const done = [ev('STATUS_FINAL', true), ev('STATUS_FINAL', true)];
+    assert.strictEqual(nflWeekIsFinal(board(done), 2026, 12), true);
+    assert.strictEqual(nflWeekIsFinal(board([...done, ev('STATUS_IN_PROGRESS', false)]), 2026, 12), false);
+    assert.strictEqual(nflWeekIsFinal(board([...done, ev('STATUS_SCHEDULED', false)]), 2026, 12), false);
+    assert.strictEqual(nflWeekIsFinal(board([...done, ev('STATUS_POSTPONED', true)]), 2026, 12), false); // not played to a finish
+    assert.strictEqual(nflWeekIsFinal(board([...done, { competitions: [{}] }]), 2026, 12), false);       // can't read it: not sure
+    assert.strictEqual(nflWeekIsFinal(board(done, 13), 2026, 12), false);          // another week
+    assert.strictEqual(nflWeekIsFinal(board(done, 12, 2025), 2026, 12), false);    // another season
+    assert.strictEqual(nflWeekIsFinal(board(done, 12, 2026, 3), 2026, 12), false); // the NFL playoffs
+    assert.strictEqual(nflWeekIsFinal(board([]), 2026, 12), false);
+    assert.strictEqual(nflWeekIsFinal(null, 2026, 12), false);
+  });
+
+  await test('closes the week\'s games, and only the ones Yahoo agrees are decided', () => {
+    const side = (n, points, win_prob) => ({ team_key: '999.l.1.t.' + n, points, win_prob });
+    const game = (week, status, a, b) => ({ week, status, team1: a, team2: b, winner_team_key: '', is_tied: false });
+    const season = { matchups: [
+      game(12, 'midevent', side(1, 132.3, 1), side(2, 63.56, 0)),       // decided
+      game(12, 'midevent', side(3, 107.32, 0), side(4, 113.84, 1)),     // decided, second team wins
+      game(12, 'midevent', side(5, 100.1, 0.97), side(6, 99.9, 0.03)),  // Yahoo not finished counting
+      game(12, 'midevent', side(7, 88, 0), side(8, 80, 1)),             // Yahoo disagrees about who is ahead
+      game(12, 'midevent', side(9, 90.5, null), side(10, 90.5, null)),  // a tie
+      game(12, 'midevent', side(11, 0, null), side(12, 0, null)),       // nobody has played
+      game(12, 'midevent', side(13, 70, null), side(14, 60, null)),     // no win probability reported
+      game(13, 'preevent', side(1, 0, 0.5), side(3, 0, 0.5)),           // next week
+      game(11, 'postevent', side(1, 99, 1), side(4, 80, 0)),            // already final
+    ] };
+    season.matchups[8].winner_team_key = '999.l.1.t.1';
+    assert.strictEqual(yahoo.closeWeek(season, 12), 4);
+    assert.deepStrictEqual(season.matchups.map(m => [m.status, m.winner_team_key, m.is_tied]), [
+      ['postevent', '999.l.1.t.1', false],
+      ['postevent', '999.l.1.t.4', false],
+      ['midevent', '', false],
+      ['midevent', '', false],
+      ['postevent', '', true],
+      ['midevent', '', false],
+      ['postevent', '999.l.1.t.13', false],
+      ['preevent', '', false],
+      ['postevent', '999.l.1.t.1', false],
+    ]);
+    assert.strictEqual(yahoo.closeWeek(season, 12), 0); // nothing left to close
+  });
+
   console.log(process.exitCode ? 'FAILED' : 'ok ' + n + ' passed');
 })();

@@ -352,19 +352,56 @@ function parsePlayerPoints(json) {
   return out;
 }
 
+/**
+ * Close a week Yahoo has not closed yet. Yahoo leaves every game "midevent"
+ * until it rolls the league over on Tuesday morning, hours after the last NFL
+ * game of the week ended. Once the caller has confirmed every NFL game of the
+ * week is over, no player can score again, so the game is final.
+ *
+ * A game is only closed when Yahoo agrees: where it reports a win probability
+ * it must be 100% for the side that is ahead. If Yahoo is still catching up on
+ * the last plays, that game stays open until the next request.
+ * Returns how many games were closed.
+ */
+function closeWeek(season, week) {
+  let closed = 0;
+  (season.matchups || []).forEach(m => {
+    if (m.week !== week || m.status !== 'midevent') return;
+    const a = m.team1, b = m.team2;
+    if (!(a.points > 0 || b.points > 0)) return;
+    const tied = a.points === b.points;
+    if (!tied && a.win_prob != null && b.win_prob != null) {
+      const ahead = a.points > b.points ? a : b, behind = ahead === a ? b : a;
+      if (ahead.win_prob !== 1 || behind.win_prob !== 0) return;
+    }
+    m.status = 'postevent';
+    m.is_tied = tied;
+    m.winner_team_key = tied ? '' : (a.points > b.points ? a.team_key : b.team_key);
+    m.closed_by = 'nfl';
+    closed++;
+  });
+  return closed;
+}
+
 // A finished week's points never change, so a warm function reuses them.
 const _points = new Map(); // "leagueKey|week|player_key" → points
 
-async function fetchRosters(token, leagueKey) {
+/** `weekOver(season, week)` says whether the current week's NFL games have all
+ *  ended; when they have, that week's points count too, without waiting for
+ *  Yahoo to roll the league over. */
+async function fetchRosters(token, leagueKey, { weekOver } = {}) {
   const settingsJson = await yget(token, 'league/' + leagueKey + '/settings');
   const meta = flat((find(settingsJson, 'league') || [])[0] || {});
   const currentWeek = int(meta.current_week, 1), startWeek = int(meta.start_week, 1);
   const slots = parseRosterSlots(settingsJson);
   const teams = parseRosters(await yget(token, 'league/' + leagueKey + '/teams/roster'));
 
+  let through = currentWeek - 1;
+  if (weekOver) { try { if (await weekOver(int(meta.season), currentWeek)) through = currentWeek; } catch (e) { /* stay with finished weeks */ } }
+
   const keys = [...new Set(teams.flatMap(t => t.players.map(p => p.key)))];
   const jobs = [];
-  for (let week = startWeek; week < currentWeek; week++) {
+  for (let week = startWeek; week <= through; week++) {
     const need = keys.filter(k => !_points.has(leagueKey + '|' + week + '|' + k));
     for (let i = 0; i < need.length; i += 25) jobs.push({ week, batch: need.slice(i, i + 25) });
   }
@@ -379,9 +416,10 @@ async function fetchRosters(token, leagueKey) {
 
   teams.forEach(t => t.players.forEach(p => {
     p.pts = [];
-    for (let week = startWeek; week < currentWeek; week++) p.pts.push(_points.get(leagueKey + '|' + week + '|' + p.key) ?? null);
+    for (let week = startWeek; week <= through; week++) p.pts.push(_points.get(leagueKey + '|' + week + '|' + p.key) ?? null);
   }));
-  return { season: int(meta.season), league_key: meta.league_key || leagueKey, week: currentWeek, start_week: startWeek, slots, teams };
+  // `week` is Yahoo's current week; `through` is the last week whose points are in `pts`.
+  return { season: int(meta.season), league_key: meta.league_key || leagueKey, week: currentWeek, start_week: startWeek, through, slots, teams };
 }
 
 // ── One matchup, player by player ────────────────────────────
@@ -422,6 +460,7 @@ async function fetchLineups(token, leagueKey, week, teamNumbers) {
 
 module.exports = {
   KNOWN_LEAGUE_KEY, readCreds, getAccessToken, yget, discoverLeagueKey, fetchSeason,
+  closeWeek,
   fetchRosters, parseRosters, parseRosterSlots, parsePlayerPoints, fetchLineups, parseTeamWeek,
   // exported for tests
   flat, list, find, parseMatchup, parseStandings, parseScoreboard, parseTransactions, dedupeMatchups,

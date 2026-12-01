@@ -21,6 +21,18 @@ function cacheHeader(season) {
     : 'public, max-age=0, s-maxage=120, stale-while-revalidate=600';
 }
 
+// Yahoo keeps a week "in progress" until Tuesday morning. From the week's last
+// day on, ask the NFL scoreboard whether every game has ended, and if so close
+// the week here. If that can't be confirmed, nothing changes and Yahoo decides.
+async function closeFinishedWeek(season) {
+  const week = season.current_week;
+  const open = season.matchups.filter(m => m.week === week && m.status === 'midevent');
+  if (!open.length) return;
+  const lastDay = Date.parse(String(open[0].week_end || '') + 'T00:00:00Z');
+  if (!(Date.now() >= lastDay)) return;
+  if (await nfl.fetchWeekFinal(season.season, week)) yahoo.closeWeek(season, week);
+}
+
 module.exports = async function handler(req, res) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -60,12 +72,13 @@ module.exports = async function handler(req, res) {
     if (scope === 'rosters') {
       // About ninety Yahoo calls when cold, so the edge holds on to it: injury
       // designations move a few times a day, not a few times a minute.
-      const rosters = await yahoo.fetchRosters(token, leagueKey);
+      const rosters = await yahoo.fetchRosters(token, leagueKey, { weekOver: nfl.fetchWeekFinal });
       res.statusCode = 200;
       res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=600, stale-while-revalidate=3600');
       return res.end(JSON.stringify({ ok: true, fetched_at: new Date().toISOString(), rosters }));
     }
     const snapshot = await yahoo.fetchSeason(token, leagueKey, { full, transactions: full });
+    await closeFinishedWeek(snapshot.season);
     res.statusCode = 200;
     res.setHeader('Cache-Control', cacheHeader(snapshot.season));
     return res.end(JSON.stringify({ ok: true, fetched_at: new Date().toISOString(), ...snapshot }));
