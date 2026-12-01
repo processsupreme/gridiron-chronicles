@@ -61,17 +61,28 @@ export function bestLineup(players, slots, valueOf) {
   return { total: picks.reduce((a, x) => a + x.value, 0), picks };
 }
 
+/** Whether the lineup a manager has set on Yahoo is ready for `week`: every
+ *  starting spot filled, and nobody in one who is on a bye or ruled out.
+ *  Until then Yahoo's projection and win chance for the team count an empty
+ *  spot as zero, which says nothing about the team it will actually field. */
+export function lineupSet(players, slots, week, currentWeek) {
+  const ready = {};
+  players.forEach(p => { if (availability(p, week, currentWeek) > 0) ready[p.slot] = (ready[p.slot] || 0) + 1; });
+  return slots.every(s => (ready[s.pos] || 0) >= s.count);
+}
+
 const cache = new WeakMap();
 
 /**
  * The outlook for every team in season S (needs S.rosters from the live feed).
  * Returns null when there are no rosters, else:
- *   { weeks, byKey: Map(team_key → { weeks: Map(week → { lineup, healthy, edge }), hurt[], cost, edge }) }
+ *   { weeks, tagWeek, byKey: Map(team_key → { weeks: Map(week → { lineup, healthy, edge }), hurt[], cost, edge, set }) }
  *   lineup   expected points from the best available lineup that week
  *   healthy  the same with every injury ignored (byes still count)
  *   edge     lineup minus the league's average lineup that week
  *   hurt     players carrying an injury designation, most valuable first
  *   cost     points a week the injuries take off the lineup (next week to be played)
+ *   set      whether the lineup set on Yahoo for `tagWeek` (the next week to be played) is ready
  */
 export function rosterOutlook(S) {
   const R = S.rosters;
@@ -85,8 +96,13 @@ export function rosterOutlook(S) {
   Object.entries(byPos).forEach(([pos, xs]) => { xs.sort((a, b) => a - b); bench[pos] = xs[Math.floor(xs.length * BENCH_LEVEL)]; });
   const value = p => { const g = playedGames(p); return (g.reduce((a, b) => a + b, 0) + (bench[p.pos] ?? 5) * PRIOR_GAMES) / (g.length + PRIOR_GAMES); };
 
+  // Injury designations are about the next game to be played. That is Yahoo's
+  // current week, or the week after once every game of the current one is
+  // final and Yahoo has yet to roll the league over (Monday night).
+  const open = S.games.filter(g => g.kind === 'reg' && !g.played).reduce((mn, g) => Math.min(mn, g.week), Infinity);
+  const tagWeek = Math.max(R.week, S.currentWeek, open === Infinity ? 0 : open);
   const weeks = [];
-  for (let w = Math.max(R.week, S.currentWeek); w < S.poStart; w++) weeks.push(w);
+  for (let w = tagWeek; w < S.poStart; w++) weeks.push(w);
   const focus = weeks.find(w => S.games.some(g => g.kind === 'reg' && g.week === w && !g.played && !g.underway)) ?? weeks[0];
 
   const byKey = new Map();
@@ -95,16 +111,16 @@ export function rosterOutlook(S) {
     const vals = new Map(t.players.map(p => [p, value(p)]));
     const perWeek = new Map();
     weeks.forEach(w => {
-      const now = bestLineup(t.players, R.slots, p => vals.get(p) * availability(p, w, R.week));
+      const now = bestLineup(t.players, R.slots, p => vals.get(p) * availability(p, w, tagWeek));
       const healthy = bestLineup(t.players, R.slots, p => (p.bye === w ? 0 : vals.get(p)));
       perWeek.set(w, { lineup: now.total, healthy: healthy.total, picks: now.picks, wouldStart: new Set(healthy.picks.map(x => x.player)) });
     });
     const at = perWeek.get(focus);
     const hurt = t.players
-      .filter(p => p.bye !== focus && availability(p, focus, R.week) < 1)
-      .map(p => ({ name: p.name, pos: p.pos, status: p.status || 'IR', note: p.note || '', value: vals.get(p), starter: !!at && at.wouldStart.has(p), chance: availability(p, focus, R.week) }))
+      .filter(p => p.bye !== focus && availability(p, focus, tagWeek) < 1)
+      .map(p => ({ name: p.name, pos: p.pos, status: p.status || 'IR', note: p.note || '', value: vals.get(p), starter: !!at && at.wouldStart.has(p), chance: availability(p, focus, tagWeek) }))
       .sort((a, b) => (b.starter - a.starter) || b.value - a.value);
-    byKey.set(t.team_key, { weeks: perWeek, hurt, cost: at ? at.healthy - at.lineup : 0 });
+    byKey.set(t.team_key, { weeks: perWeek, hurt, cost: at ? at.healthy - at.lineup : 0, set: lineupSet(t.players, R.slots, tagWeek, tagWeek) });
   });
 
   // Each team against the league's average lineup that week.
@@ -114,7 +130,7 @@ export function rosterOutlook(S) {
   });
   byKey.forEach(o => { o.edge = focus != null && o.weeks.get(focus) ? o.weeks.get(focus).edge : 0; });
 
-  const out = { weeks, focus, byKey, bench };
+  const out = { weeks, tagWeek, focus, byKey, bench };
   cache.set(S, out);
   return out;
 }

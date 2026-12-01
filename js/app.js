@@ -6,7 +6,7 @@
 
 import { buildLeague, series, rankOf, playoffRace, ordinal, POLICY, CLOSE_MARGIN, BLOWOUT_MARGIN } from './league.js';
 import { createLiveFeed, mergeSeasons, nflWindow, fetchLineups } from './live.js';
-import { matchupNotes, seasonStorylines, archiveStorylines, weekRecap, weekStory, resultNote, impactNote, stakesNote, franchiseNotes, versusNotes, currentStreak, shortName, cleanName, scoreRank, plural } from './insights.js';
+import { matchupNotes, seasonStorylines, archiveStorylines, weekRecap, weekStory, resultNote, impactNote, stakesNote, lineupNote, franchiseNotes, versusNotes, currentStreak, shortName, cleanName, scoreRank, plural } from './insights.js';
 import { oddsBoard, oddsText, FORECAST_FROM_WEEK } from './odds.js';
 
 // League lore that no data feed knows. Keyed by season.
@@ -92,8 +92,8 @@ function gameCard(L, S, g, { minor = false, solo = false } = {}) {
     const pa = Math.round(g.a.prob * 100), pb = 100 - pa;
     const fa = pa >= pb ? ' fav' : '', fb = pb > pa ? ' fav' : '';
     const an = esc(shortName(g.a.name)), bn = esc(shortName(g.b.name));
-    prob = '<div class="prob" role="img" aria-label="Win probability: ' + an + ' ' + pa + '%, ' + bn + ' ' + pb + '%"><i class="' + fa + '" style="width:' + pa + '%"></i><i class="' + fb + '" style="width:' + pb + '%"></i></div>' +
-      '<div class="prob-cap" aria-hidden="true"><span class="pl' + fa + '"><b>' + pa + '%</b> ' + an + '</span><span class="pm">to win</span><span class="pr' + fb + '">' + bn + ' <b>' + pb + '%</b></span></div>';
+    prob = '<div class="prob" role="img" aria-label="Yahoo win probability: ' + an + ' ' + pa + '%, ' + bn + ' ' + pb + '%"><i class="' + fa + '" style="width:' + pa + '%"></i><i class="' + fb + '" style="width:' + pb + '%"></i></div>' +
+      '<div class="prob-cap" aria-hidden="true"><span class="pl' + fa + '"><b>' + pa + '%</b> ' + an + '</span><span class="pm">to win, per Yahoo</span><span class="pr' + fb + '">' + bn + ' <b>' + pb + '%</b></span></div>';
   }
   // A finished game says what happened; an upcoming one says what history
   // and the playoff race have riding on it.
@@ -102,9 +102,9 @@ function gameCard(L, S, g, { minor = false, solo = false } = {}) {
     const result = resultNote(L, S, g), impact = impactNote(L, S, g);
     noteHtml = (result ? '<p class="note result">' + esc(result) + '</p>' : '') + (impact ? '<p class="note impact">' + esc(impact) + '</p>' : '');
   } else if (g.kind !== 'consolation') {
-    const notes = matchupNotes(L, g), stakes = stakesNote(S, g);
+    const notes = matchupNotes(L, g), stakes = stakesNote(S, g), lineups = lineupNote(S, g);
     const history = [notes.line, ...(notes.more || []).slice(0, 1)].filter(Boolean).join(' ');
-    noteHtml = (history ? '<p class="note">' + esc(history) + '</p>' : '') + (stakes ? '<p class="note stakes">' + esc(stakes) + '</p>' : '');
+    noteHtml = (history ? '<p class="note">' + esc(history) + '</p>' : '') + (stakes ? '<p class="note stakes">' + esc(stakes) + '</p>' : '') + (lineups ? '<p class="note lineups">' + esc(lineups) + '</p>' : '');
   }
   // A card opens its matchup page (both lineups, player by player). On that page it is the header.
   const bugs = side(g.a, g.b) + side(g.b, g.a) + prob;
@@ -163,7 +163,8 @@ function awardTiles(L, S, week) {
   return '<dl class="awards">' + items.map(a => '<div class="award"><dt>' + esc(a.label) + '</dt><dd class="v">' + esc(a.value) + '</dd><dd class="t">' + esc(a.text) + '</dd></div>').join('') + '</dl>';
 }
 
-const delta = d => { const v = Math.round(d * 100); return v ? '<span class="chg ' + (v > 0 ? 'up' : 'dn') + '">' + (v > 0 ? '▲' : '▼') + Math.abs(v) + '</span>' : '<span class="chg">–</span>'; };
+// The change between two odds, taken from the whole percents the reader sees, so "30% to 48%" always says 18.
+const delta = (from, to) => { const v = Math.round(to * 100) - Math.round(from * 100); return v ? '<span class="chg ' + (v > 0 ? 'up' : 'dn') + '">' + (v > 0 ? '▲' : '▼') + Math.abs(v) + '</span>' : '<span class="chg">–</span>'; };
 
 // The write-up of a finished week: headline, lead, who moved in the playoff
 // race, and the awards. `brief` is the version that sits on the Now page.
@@ -173,7 +174,7 @@ function recapBody(L, S, week, { brief = false } = {}) {
   let html = '<div class="recap"><h3 class="recap-head">' + esc(story.headline) + '</h3><p class="recap-lead">' + esc(story.lead.join(' ')) + '</p></div>';
   if (!brief && story.movers.length) {
     html = '<div class="recap-top">' + html + '<div><h4 class="sub-h">Playoff odds, before and after</h4><ul class="movers">' + story.movers.map(m =>
-      '<li>' + badge(m.team.name) + '<span class="who">' + teamLink(m.team) + '</span><span class="swing">' + esc(m.from) + '<i aria-hidden="true">→</i><span class="sr">to</span><b>' + esc(m.to) + '</b></span>' + delta(m.delta) + '</li>').join('') + '</ul></div></div>';
+      '<li>' + badge(m.team.name) + '<span class="who">' + teamLink(m.team) + '</span><span class="swing">' + esc(m.from) + '<i aria-hidden="true">→</i><span class="sr">to</span><b>' + esc(m.to) + '</b></span>' + delta(m.was, m.now) + '</li>').join('') + '</ul></div></div>';
   }
   // On the Now page the coming week's cards already carry their own stakes.
   if (!brief && story.next) html += '<p class="note next">' + esc(story.next.text) + '</p>';
@@ -225,7 +226,7 @@ function oddsModule(S) {
       '<span class="tx">' + teamLink(T) + '<span class="tp">' + rec(r.record.w, r.record.l, r.record.t) + '</span></span>' +
       cell(r.playoffs, sure, 'Clinched', 'Out', true) +
       cell(r.bye, r.clinchedBye || r.noBye, 'Clinched', '–', false) +
-      '<span class="r" title="Change in playoff odds since Week ' + since + ' kicked off">' + (since && r.was ? delta(r.playoffs - r.was.playoffs) : '') + '</span>' +
+      '<span class="r" title="Change in playoff odds since Week ' + since + ' kicked off">' + (since && r.was ? delta(r.was.playoffs, r.playoffs) : '') + '</span>' +
       '<div class="path">' + rosterLine(r.roster) +
         (r.games.length ? '<p><span class="pk">Left</span>' + r.games.map(game).join('') + '</p>' : '') +
         (finishes.length ? '<p><span class="pk">Finish</span>' + finishes.map(f => '<span class="fin"><b>' + rec(f.w, f.l, f.t) + '</b> ' + oddsText(f.playoffs) + '</span>').join('') + '</p>' : '') +
@@ -237,7 +238,7 @@ function oddsModule(S) {
     '<span><b>What is fact and what is estimate:</b> “Clinched” and “Out” are facts. They appear only when no combination of the remaining results can change them, and only once scores are final. Every percentage is an estimate.</span>' +
     (board.rosterWeek ? '<span><b>Roster:</b> the best lineup the team can field in Week ' + board.rosterWeek + ' against the league average, from what each player scores when he plays, his bye, and his injury status on Yahoo' + stamp + '. This is what sets the chances below it.</span>'
       : '<span>Rosters aren’t loaded, so teams are rated by their scoring this season, not by who is healthy.</span>') +
-    '<span><b>Left:</b> who the team still plays, and its chance to win each game. <b>Finish:</b> its playoff odds at each record it can still end on.</span>' +
+    '<span><b>Left:</b> who the team still plays, and its chance to win each game. Before kickoff that is our roster rating, averaged with Yahoo’s number once both teams have set a full lineup (every starting spot filled, nobody on a bye or ruled out), so it can differ from the Yahoo figure on the score card. <b>Finish:</b> its playoff odds at each record it can still end on.</span>' +
     '<span>The rest of the schedule is played out ' + board.sims.toLocaleString() + ' times. Top ' + board.spots + ' get in' + (board.byes ? ', top ' + board.byes + ' get a bye' : '') + '; ties go to points for. Points already scored in games in progress count toward that.</span>' +
     (since ? '<span><b>This wk:</b> how many points the playoff odds have moved since Week ' + since + ' kicked off.</span>' : '') + '</p>';
   const live = S.liveNow && board.nextWeek === S.currentWeek;

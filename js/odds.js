@@ -110,13 +110,22 @@ export function playoffOdds(S, { through = Infinity, model = MODEL, market = thr
   };
 
   const nextWeek = left.length ? Math.min(...left.map(g => g.week)) : null;
+  // Yahoo's pregame number is only as good as the two lineups it is reading.
+  // With a starting spot empty, or filled by a player on a bye or ruled out,
+  // it is rating a lineup nobody will field, so it waits until both are set.
+  // (Without rosters there is no telling, and Yahoo's number is taken as it is.)
+  const lineupsSet = g => !outlook || g.week !== outlook.tagWeek || [g.a.key, g.b.key].every(k => { const o = outlook.byKey.get(k); return !o || o.set; });
   const games = left.map(g => {
     const a = idx.get(g.a.key), b = idx.get(g.b.key);
     const sa = strengthIn(a, g.week), sb = strengthIn(b, g.week);
     const modelP = phi((sa - sb) / (sd * Math.SQRT2));
     const live = market && g.underway;
     let pA = modelP, fixed = false, open = 1, restA = 0, restB = 0;
-    if (market && g.week === S.currentWeek && g.a.prob != null && g.b.prob != null) {
+    // Yahoo's number counts for the week being played or next up. (That is
+    // Yahoo's current week, or the one after it once this week's games are
+    // all final and Yahoo has yet to roll the league over.)
+    const yahoo = market && g.week === nextWeek && g.a.prob != null && g.b.prob != null && (live || lineupsSet(g));
+    if (yahoo) {
       // Before kickoff Yahoo's number and ours each get a vote; once the game
       // is being played, Yahoo's knows the score and ours doesn't.
       // Yahoo rounds to whole percents, so its "100%" is held just short of certain.
@@ -131,7 +140,7 @@ export function playoffOdds(S, { through = Infinity, model = MODEL, market = thr
       restA = g.a.proj != null ? Math.max(0, g.a.proj - g.a.pts) * open : 0;
       restB = g.b.proj != null ? Math.max(0, g.b.proj - g.b.pts) * open : 0;
     }
-    return { g, a, b, sa, sb, pA, fixed, live, open, restA, restB, haveA: live ? g.a.pts : 0, haveB: live ? g.b.pts : 0, next: g.week === nextWeek };
+    return { g, a, b, sa, sb, pA, fixed, yahoo, live, open, restA, restB, haveA: live ? g.a.pts : 0, haveB: live ? g.b.pts : 0, next: g.week === nextWeek };
   });
 
   const maxLeft = Math.max(0, ...rr.map(r => r.left));
@@ -227,7 +236,7 @@ export function playoffOdds(S, { through = Infinity, model = MODEL, market = thr
       const k = games.findIndex(x => x.g === g), sg = games[k];
       const me = mine ? 0 : 1, winSlot = k * 2 + me, loseSlot = k * 2 + (1 - me);
       const branch = slot => ({ playoffs: ifIn[me][slot] / sims, bye: ifBye[me][slot] / sims });
-      return { id: g.id, week: g.week, opp, p: mine ? sg.pA : 1 - sg.pA, live: sg.live,
+      return { id: g.id, week: g.week, opp, p: mine ? sg.pA : 1 - sg.pA, live: sg.live, yahoo: sg.yahoo,
         ifWin: tracked[k] ? branch(winSlot) : null, ifLose: tracked[k] ? branch(loseSlot) : null };
     });
     const nextGame = slate.find(g => g.week === nextWeek) || null;
