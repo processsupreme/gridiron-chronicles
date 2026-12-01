@@ -130,5 +130,77 @@ const leagueJson = { fantasy_content: { league: [
     assert.strictEqual(L.current.lastPlayedWeek, 8);
   });
 
+  // ── Rosters: who is on each team, how healthy, and what each player scored ──
+  const player = (id, name, pos, extra = [], slot = pos) => [
+    [{ player_key: '999.p.' + id }, { player_id: String(id) }, { name: { full: name } }, { editorial_team_abbr: 'KC' }, { bye_weeks: { week: '10' } },
+      { display_position: pos }, { eligible_positions: [{ position: pos }] }, [], ...extra],
+    { selected_position: [{ coverage_type: 'week', week: '12' }, { position: slot }, { is_flex: 0 }] },
+  ];
+  const rosterJson = { fantasy_content: { league: [{ league_key: '999.l.1' }, { teams: coll([
+    [teamMeta(1, 'LVC', 'LVC'), { roster: { coverage_type: 'week', week: '12', 0: { players: coll([
+      player(1, 'Healthy Guy', 'QB'),
+      player(2, 'Hurt <i>Guy</i>', 'WR', [{ status: 'O' }, { status_full: 'Out' }, { injury_note: 'Hamstring' }]),
+      player(3, 'Stashed Guy', 'RB', [{ status: 'IR' }], 'IR'),
+    ], 'player') } } }],
+  ], 'team') }] } };
+  await test('parses rosters with injury status, bye and slot', () => {
+    const teams = yahoo.parseRosters(rosterJson);
+    assert.strictEqual(teams.length, 1);
+    assert.strictEqual(teams[0].team_key, '999.l.1.t.1');
+    assert.deepStrictEqual(teams[0].players.map(p => [p.key, p.pos, p.status, p.note, p.slot, p.bye]),
+      [['999.p.1', 'QB', '', '', 'QB', 10], ['999.p.2', 'WR', 'O', 'Hamstring', 'WR', 10], ['999.p.3', 'RB', 'IR', '', 'IR', 10]]);
+    assert.deepStrictEqual(teams[0].players[1].elig, ['WR']);
+  });
+  await test('reads starting slots and leaves out the bench', () => {
+    const settings = { fantasy_content: { league: [{ league_key: '999.l.1', current_week: '12' }, { settings: [{ roster_positions: [
+      { roster_position: { position: 'QB', count: 1 } }, { roster_position: { position: 'RB', count: '2' } }, { roster_position: { position: 'W/R/T', count: 1 } },
+      { roster_position: { position: 'BN', count: 6 } }, { roster_position: { position: 'IR', count: 1 } }] }] }] } };
+    assert.deepStrictEqual(yahoo.parseRosterSlots(settings), [{ pos: 'QB', count: 1 }, { pos: 'RB', count: 2 }, { pos: 'W/R/T', count: 1 }]);
+  });
+  await test('reads a batch of weekly player points', () => {
+    const json = { fantasy_content: { league: [{ league_key: '999.l.1' }, { players: coll([
+      [[{ player_key: '999.p.1' }, { name: { full: 'A' } }], { player_stats: {}, player_points: { 0: { coverage_type: 'week', week: '11' }, total: '18.34' } }],
+      [[{ player_key: '999.p.2' }, { name: { full: 'B' } }], { player_stats: {}, player_points: { 0: { coverage_type: 'week', week: '11' }, total: '0.00' } }],
+    ], 'player') }] } };
+    const pts = yahoo.parsePlayerPoints(json);
+    assert.strictEqual(pts.get('999.p.1'), 18.34);
+    assert.strictEqual(pts.get('999.p.2'), 0);
+  });
+
+  await test('parses one team\'s week: slot, points, and only the stats that happened', () => {
+    const wk = (id, name, pos, slot, total, stats, extra = []) => [
+      [{ player_key: '999.p.' + id }, { name: { full: name } }, { editorial_team_abbr: 'KC' }, { bye_weeks: { week: '10' } }, { display_position: pos }, ...extra],
+      { selected_position: [{ coverage_type: 'week', week: '12' }, { position: slot }] },
+      { player_stats: { 0: { coverage_type: 'week', week: '12' }, stats: stats.map(([stat_id, value]) => ({ stat: { stat_id: String(stat_id), value: String(value) } })) }, player_points: { 0: { coverage_type: 'week', week: '12' }, total: String(total) } },
+    ];
+    const json = { fantasy_content: { team: [teamMeta(7, 'LVC', 'LVC'), { roster: { coverage_type: 'week', week: '12', 0: { players: coll([
+      wk(1, 'Quarter Back', 'QB', 'QB', '30.30', [[4, 345], [5, 2], [6, 0]]),
+      wk(2, 'Bench <b>Guy</b>', 'WR', 'BN', '0.00', [[11, 0]], [{ status: 'O' }, { injury_note: 'Knee' }]),
+    ], 'player') } } }] } };
+    const t = yahoo.parseTeamWeek(json);
+    assert.strictEqual(t.team_key, '999.l.1.t.7');
+    assert.deepStrictEqual(t.players.map(p => [p.name, p.slot, p.points, p.status, p.stats]),
+      [['Quarter Back', 'QB', 30.3, '', { 4: 345, 5: 2 }], ['Bench <b>Guy</b>', 'BN', 0, 'O', {}]]);
+  });
+
+  // ── NFL game status (ESPN's public scoreboard), joined to players by team ──
+  await test('reads NFL games: final, in progress and still to come', () => {
+    const { parseNflScoreboard } = require('../api/_nfl');
+    const ev = (date, state, name, period, clock, home, hs, away, as) => ({ date, competitions: [{ status: { period, displayClock: clock, type: { state, name } },
+      competitors: [{ homeAway: 'home', score: String(hs), team: { abbreviation: home } }, { homeAway: 'away', score: String(as), team: { abbreviation: away } }] }] });
+    const games = parseNflScoreboard({ events: [
+      ev('2026-11-29T18:00Z', 'post', 'STATUS_FINAL', 5, '0:00', 'HOU', 26, 'BAL', 23),
+      ev('2026-12-01T01:15Z', 'in', 'STATUS_IN_PROGRESS', 3, '5:20', 'TB', 14, 'CAR', 24),
+      ev('2026-12-04T01:15Z', 'pre', 'STATUS_SCHEDULED', 0, '0:00', 'ARI', 0, 'WSH', 0),
+      { date: 'x', competitions: [{}] }, // a malformed entry is skipped, not fatal
+    ] });
+    assert.deepStrictEqual(games.HOU, { opp: 'BAL', home: true, state: 'post', detail: 'Final/OT', us: 26, them: 23, won: true, start: '2026-11-29T18:00Z' });
+    assert.deepStrictEqual([games.BAL.won, games.BAL.home, games.BAL.us], [false, false, 23]);
+    assert.deepStrictEqual([games.CAR.state, games.CAR.detail, games.CAR.us, games.CAR.them, games.CAR.won], ['in', '3rd 5:20', 24, 14, null]);
+    assert.strictEqual(games.WAS.state, 'pre');          // ESPN says WSH, Yahoo says Was
+    assert.strictEqual(games.WSH, undefined);
+    assert.deepStrictEqual(parseNflScoreboard(null), {});
+  });
+
   console.log(process.exitCode ? 'FAILED' : 'ok ' + n + ' passed');
 })();

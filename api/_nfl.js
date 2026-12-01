@@ -1,0 +1,65 @@
+// NFL game status for one week: who each team is playing, the score, and
+// whether the game is yet to start, in progress (quarter and clock), or final.
+//
+// Yahoo's fantasy API has no notion of the NFL game a player is in, so this
+// comes from ESPN's public scoreboard feed (no key, no account). It is an
+// extra, never a dependency: if the feed is slow or changes shape, callers
+// get null and the matchup page simply shows lineups without game status.
+//
+// Files starting with "_" are not exposed as Vercel routes.
+
+'use strict';
+
+const SCOREBOARD = 'https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard';
+// Team abbreviations match Yahoo's (ignoring case) except these.
+const ALIAS = { WSH: 'WAS' };
+const QUARTER = ['', '1st', '2nd', '3rd', '4th'];
+
+/** Scoreboard JSON → { BUF: { opp, home, state, detail, us, them, won, start }, … } keyed the way Yahoo abbreviates. */
+function parseNflScoreboard(json) {
+  const out = {};
+  ((json && json.events) || []).forEach(ev => {
+    const comp = ev && ev.competitions && ev.competitions[0];
+    const status = comp && comp.status, type = status && status.type;
+    if (!comp || !type || !Array.isArray(comp.competitors) || comp.competitors.length !== 2) return;
+    const state = type.state === 'in' ? 'in' : type.state === 'post' ? 'post' : 'pre';
+    const period = parseInt(status.period, 10) || 0;
+    let detail = '';
+    if (state === 'post') detail = period > 4 ? 'Final/OT' : 'Final';
+    else if (state === 'in') {
+      detail = type.name === 'STATUS_HALFTIME' ? 'Halftime'
+        : type.name === 'STATUS_END_PERIOD' ? 'End of ' + (QUARTER[period] || 'OT')
+        : (QUARTER[period] || 'OT') + ' ' + String(status.displayClock || '');
+    }
+    const abbr = c => { const a = String((c.team && c.team.abbreviation) || '').toUpperCase(); return ALIAS[a] || a; };
+    comp.competitors.forEach((me, i) => {
+      const opp = comp.competitors[1 - i];
+      const us = parseInt(me.score, 10) || 0, them = parseInt(opp.score, 10) || 0;
+      if (!abbr(me)) return;
+      out[abbr(me)] = {
+        opp: abbr(opp), home: me.homeAway === 'home', state, detail: detail.trim(),
+        us, them, won: state === 'post' ? (us === them ? null : us > them) : null,
+        start: String(ev.date || ''),
+      };
+    });
+  });
+  return out;
+}
+
+/** One regular-season week of the current NFL season, or null if the feed can't be had quickly. */
+async function fetchNflWeek(week) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 4000);
+  try {
+    const resp = await fetch(SCOREBOARD + '?seasontype=2&week=' + encodeURIComponent(week), { signal: ctl.signal, headers: { Accept: 'application/json' } });
+    if (!resp.ok) return null;
+    const games = parseNflScoreboard(await resp.json());
+    return Object.keys(games).length ? games : null;
+  } catch (e) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+module.exports = { fetchNflWeek, parseNflScoreboard };

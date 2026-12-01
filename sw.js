@@ -22,6 +22,8 @@ var OFFLINE_SEED = [
   '/js/league.js',
   '/js/live.js',
   '/js/insights.js',
+  '/js/odds.js',
+  '/js/rosters.js',
   '/manifest.json',
   '/favicon.svg',
   '/data/league_data.json'

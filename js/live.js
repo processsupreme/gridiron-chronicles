@@ -81,14 +81,37 @@ export function createLiveFeed({ onUpdate, endpoint = '/api/live' }) {
       if (!next) { fullFetchedAt = 0; return pull(); } // season rolled over: start again with a full pull
       if (!json.season.partial) fullFetchedAt = Date.now();
       if (snapshot && weekPoints(next) !== weekPoints(snapshot) && next.season.league_key === snapshot.season.league_key) movedAt = Date.now();
+      // Rosters arrive on their own, slower call; keep the ones we have.
+      if (snapshot && snapshot.rosters && !next.rosters && snapshot.rosters.league_key === next.season.league_key) next = { ...next, rosters: snapshot.rosters };
       snapshot = next;
       writeStore(snapshot);
       state = { status: 'ok', fetchedAt: snapshot.fetched_at, error: null, movedAt };
       emit();
+      pullRosters(); // not awaited: scores never wait on it
     } catch (e) {
       state = { ...state, status: snapshot ? 'stale' : 'off', error: 'offline' };
       emit();
     }
+  }
+
+  // Every roster, with injury designations and each player's weekly points.
+  // The forecast uses it when it is there and runs on scores alone when not.
+  let rostersAt = 0, rostersBusy = false;
+  async function pullRosters() {
+    const s = snapshot && snapshot.season;
+    if (!s || s.is_finished || rostersBusy || Date.now() - rostersAt < 10 * 60_000) return;
+    rostersBusy = true;
+    try {
+      const resp = await fetch(endpoint + (endpoint.includes('?') ? '&' : '?') + 'scope=rosters', { headers: { Accept: 'application/json' } });
+      const json = await resp.json().catch(() => null);
+      rostersAt = Date.now(); // a failure waits out the same interval rather than hammering the feed
+      if (resp.ok && json && json.ok && json.rosters && snapshot && snapshot.season && json.rosters.league_key === snapshot.season.league_key) {
+        snapshot = { ...snapshot, rosters: { ...json.rosters, fetched_at: json.fetched_at } };
+        writeStore(snapshot);
+        emit();
+      }
+    } catch (e) { rostersAt = Date.now(); }
+    rostersBusy = false;
   }
 
   function interval() {
@@ -117,8 +140,17 @@ export function createLiveFeed({ onUpdate, endpoint = '/api/live' }) {
     cached: () => snapshot,
     state: () => ({ ...state }),
     async start() { await pull(); schedule(); },
-    async refresh() { fullFetchedAt = 0; await pull(); schedule(); },
+    async refresh() { fullFetchedAt = 0; rostersAt = 0; await pull(); schedule(); },
   };
+}
+
+/** Both lineups of one game, player by player, or null if they can't be had. */
+export async function fetchLineups(week, teamA, teamB, endpoint = '/api/live') {
+  try {
+    const resp = await fetch(endpoint + '?scope=matchup&week=' + encodeURIComponent(week) + '&teams=' + encodeURIComponent(teamA + ',' + teamB), { headers: { Accept: 'application/json' } });
+    const json = await resp.json().catch(() => null);
+    return resp.ok && json && json.ok && json.lineups ? { ...json.lineups, fetched_at: json.fetched_at } : null;
+  } catch (e) { return null; }
 }
 
 /** Archive seasons + the live season, newest version of each year winning. */
@@ -128,5 +160,6 @@ export function mergeSeasons(archiveSeasons, liveSnapshot) {
   const archived = archiveSeasons.find(s => s.season === live.season);
   // A finished, crowned season in the archive is final; never let a feed overwrite it.
   if (archived && archived.champion) return archiveSeasons;
-  return [...archiveSeasons.filter(s => s.season !== live.season), live];
+  const rosters = liveSnapshot.rosters && liveSnapshot.rosters.season === live.season ? liveSnapshot.rosters : null;
+  return [...archiveSeasons.filter(s => s.season !== live.season), rosters ? { ...live, rosters } : live];
 }

@@ -36,7 +36,7 @@ jobs:
           YAHOO_REFRESH_TOKEN: ${{ secrets.YAHOO_REFRESH_TOKEN }}
         run: node tools/sync-archive.js
       - name: Check the numbers still add up
-        run: node tests/engine.test.mjs && node tests/yahoo.test.js
+        run: node tests/engine.test.mjs && node tests/odds.test.mjs && node tests/yahoo.test.js
       - name: Commit if the archive changed
         run: |
           if git diff --quiet -- data/league_data.json; then

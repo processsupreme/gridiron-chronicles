@@ -39,6 +39,9 @@ http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if (url.pathname === '/api/live') {
     if (noLive) { res.writeHead(503, { 'Content-Type': 'application/json' }); return res.end('{"ok":false,"error":"not_configured"}'); }
+    // The simulated season has no rosters; the forecast falls back to scores alone.
+    if (useFixture && url.searchParams.get('scope') === 'rosters') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{"ok":true,"rosters":null}'); }
+    if (useFixture && url.searchParams.get('scope') === 'matchup') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{"ok":false,"error":"no_lineups"}'); }
     if (useFixture) {
       const week = +(url.searchParams.get('week') || fxWeek);
       const phase = url.searchParams.get('phase') || fxPhase;

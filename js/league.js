@@ -87,9 +87,12 @@ function normalizeSeason(raw, nameToFid) {
     const winner = !played || tie ? null : (m.winner_team_key || (ap > bp ? A.key : B.key));
     const side = (T, raw, pts) => ({ key: T.key, name: T.name, fid: T.fid, nick: T.nick, pts,
       proj: raw.projected ?? null, prob: raw.win_prob ?? null });
+    // Being played right now. Nothing is a result until Yahoo marks it final:
+    // its "100%" win probability is rounded, so it is never treated as one.
+    const underway = !played && status === 'midevent' && (ap > 0 || bp > 0);
     games.push({
       id: year + ':' + m.week + ':' + pairKey(A.key, B.key),
-      year, week: m.week, status, played, tie, winner,
+      year, week: m.week, status, played, tie, winner, underway,
       a: side(A, m.team1, ap), b: side(B, m.team2, bp),
       post, kind: post ? 'consolation' : 'reg', round: null,
       flaggedConsolation: !!m.is_consolation,
@@ -218,6 +221,7 @@ function normalizeSeason(raw, nameToFid) {
     runnerUp: runnerUpKey && (complete || final) ? teams.get(runnerUpKey) || null : null,
     championName: raw.champion ? raw.champion.team_name : null,
     final, finalScore,
+    rosters: raw.rosters || null, // live only: who is on each team and how healthy (see js/rosters.js)
   };
 }
 
@@ -240,6 +244,14 @@ function emptyCareer(fid) {
   };
 }
 
+/** Mean and spread of every regular-season score in a season. */
+function scoringLevel(S) {
+  const xs = S.games.filter(g => g.kind === 'reg' && g.played).flatMap(g => [g.a.pts, g.b.pts]);
+  if (xs.length < 2) return null;
+  const mean = xs.reduce((a, b) => a + b, 0) / xs.length;
+  return { mean, sd: Math.sqrt(xs.reduce((a, b) => a + (b - mean) ** 2, 0) / (xs.length - 1)) };
+}
+
 export const CLOSE_MARGIN = 5;
 export const BLOWOUT_MARGIN = 20;
 
@@ -252,11 +264,15 @@ export function buildLeague(rawSeasons, opts = {}) {
   const from = Math.max(opts.from || POLICY.minSeason, POLICY.minSeason);
   const to = opts.to || 9999;
   const nameToFid = new Map();
-  const seasons = [...rawSeasons]
+  const everySeason = [...rawSeasons]
     .filter(s => s.season >= POLICY.minSeason)
     .sort((a, b) => a.season - b.season)
-    .map(s => normalizeSeason(s, nameToFid)) // normalize all, so name→franchise memory is complete
-    .filter(s => s.year >= from && s.year <= to);
+    .map(s => normalizeSeason(s, nameToFid)); // normalize all, so name→franchise memory is complete
+  // What a week of scoring looked like the year before: the forecast's starting
+  // assumption until the new season has enough games to speak for itself.
+  let lastLevel = null;
+  everySeason.forEach(S => { S.priorScoring = lastLevel; if (S.complete) lastLevel = scoringLevel(S) || lastLevel; });
+  const seasons = everySeason.filter(s => s.year >= from && s.year <= to);
 
   const careers = new Map([...NICK_BY_FID.keys()].map(fid => [fid, emptyCareer(fid)]));
   const h2h = new Map(); // "fidA|fidB" (sorted) → meetings[]
@@ -426,33 +442,128 @@ export function rankOf(L, fid, pick, { lowIsBest = false } = {}) {
   return 1 + L.franchises.filter(c => (lowIsBest ? pick(c) < mine : pick(c) > mine)).length;
 }
 
-/** Playoff-race status for an in-progress regular season. Conservative: only
- *  claims "clinched"/"eliminated" when it is certain on wins alone. */
-export function playoffRace(S) {
-  const spots = S.numPlayoffTeams;
-  const remaining = new Map([...S.teams.keys()].map(k => [k, 0]));
+/** How many seeds skip round one in a field of `spots` teams (6 → 2). */
+export const byeCount = spots => (spots > 4 && spots < 8 ? 8 - spots : 0);
+
+/** The regular season as it stood after `through` weeks (default: right now).
+ *  Records are rebuilt from games, so any past week can be replayed.
+ *
+ *  "Right now" also reads the games in progress, in one way only: points
+ *  already on the board count toward the points tiebreak (`pfNow`). A record
+ *  only ever moves when Yahoo marks a game final. */
+export function regularSeasonThrough(S, through = Infinity) {
+  const today = through === Infinity;
+  const byKey = new Map([...S.teams.values()].map(T => [T.key, { team: T, key: T.key, w: 0, l: 0, t: 0, pf: 0, pa: 0, scores: [], form: [], left: 0, pfNow: 0, slate: [] }]));
+  const left = [];
   S.games.forEach(g => {
-    if (g.kind !== 'reg' || g.played) return;
-    remaining.set(g.a.key, remaining.get(g.a.key) + 1);
-    remaining.set(g.b.key, remaining.get(g.b.key) + 1);
+    if (g.kind !== 'reg') return;
+    const A = byKey.get(g.a.key), B = byKey.get(g.b.key);
+    if (g.played && g.week <= through) {
+      [[A, g.a, g.b], [B, g.b, g.a]].forEach(([r, me, opp]) => {
+        const res = g.tie ? 'T' : g.winner === me.key ? 'W' : 'L';
+        r[res.toLowerCase()]++; r.form.push(res);
+        r.pf += me.pts; r.pa += opp.pts; r.scores.push(me.pts);
+      });
+      return;
+    }
+    if (today && g.underway) { A.pfNow += g.a.pts; B.pfNow += g.b.pts; }
+    A.slate.push(g); B.slate.push(g); // everything not yet final, in schedule order
+    left.push(g); A.left++; B.left++;
   });
-  const rows = S.table.map(T => ({ team: T, now: half(T.reg), left: remaining.get(T.key) || 0 }));
-  rows.forEach(r => { r.max = r.now + r.left; });
-  const order = [...rows].sort((x, y) => y.now - x.now || y.team.reg.pf - x.team.reg.pf);
+  const rows = [...byKey.values()];
+  rows.forEach(r => { r.pfNow += r.pf; r.now = r.w + r.t / 2; r.max = r.now + r.left; });
+  return { rows, byKey, left, weeksLeft: new Set(left.map(g => g.week)).size };
+}
+
+// With this few games left, every win/loss combination can be checked outright.
+const MAX_EXACT_GAMES = 18;
+
+/** What is already certain, whatever happens in the games that are left.
+ *  Ties in the final standings are settled by points, which can still change,
+ *  so a team is only "in" if it survives losing every tiebreak, and only
+ *  "out" if it misses even when it wins every tiebreak. */
+function certainties(rows, left, spots, byes) {
+  const n = rows.length, G = left.length;
+  if (G > MAX_EXACT_GAMES) {
+    return rows.map(r => {
+      const canCatch = rows.filter(o => o !== r && o.max >= r.now).length; // could finish level or ahead
+      const outOfReach = rows.filter(o => o !== r && o.now > r.max).length; // already uncatchable
+      return { in: canCatch < spots, bye: canCatch < byes, out: outOfReach >= spots, noBye: outOfReach >= byes };
+    });
+  }
+  const flags = () => ({ in: true, bye: true, out: true, noBye: true });
+  const res = rows.map(() => ({ ...flags(), win: null, lose: null }));
+  const idx = new Map(rows.map((r, i) => [r.key, i]));
+  const ga = left.map(g => idx.get(g.a.key)), gb = left.map(g => idx.get(g.b.key));
+  // The same four questions again, given that a team wins (or loses) its next
+  // game: this is what makes "a loss eliminates them" a fact, not a guess.
+  const nextWeek = Math.min(...left.map(g => g.week));
+  const nextOf = rows.map(() => -1);
+  left.forEach((g, k) => { if (g.week === nextWeek) { nextOf[ga[k]] = k; nextOf[gb[k]] = k; } });
+  res.forEach((c, i) => { if (nextOf[i] >= 0) { c.win = flags(); c.lose = flags(); } });
+  const mark = (c, ahead, level) => {
+    if (ahead + level >= spots) c.in = false;
+    if (ahead + level >= byes) c.bye = false;
+    if (ahead < spots) c.out = false;
+    if (ahead < byes) c.noBye = false;
+  };
+  const base = Float64Array.from(rows, r => r.now), f = new Float64Array(n);
+  for (let mask = 0, end = 2 ** G; mask < end; mask++) {
+    f.set(base);
+    for (let k = 0; k < G; k++) f[(mask >> k) & 1 ? ga[k] : gb[k]] += 1;
+    for (let i = 0; i < n; i++) {
+      let ahead = 0, level = 0;
+      for (let j = 0; j < n; j++) { if (j === i) continue; if (f[j] > f[i]) ahead++; else if (f[j] === f[i]) level++; }
+      mark(res[i], ahead, level);
+      const k = nextOf[i];
+      if (k >= 0) mark(((mask >> k) & 1 ? ga[k] : gb[k]) === i ? res[i].win : res[i].lose, ahead, level);
+    }
+  }
+  return res;
+}
+
+const raceCache = new WeakMap();
+
+/** Playoff-race status for a regular season, now or as of an earlier week.
+ *  "Clinched" and "eliminated" are only claimed when they are certain. */
+export function playoffRace(S, { through = Infinity } = {}) {
+  let memo = raceCache.get(S);
+  if (!memo) raceCache.set(S, memo = new Map());
+  if (memo.has(through)) return memo.get(through);
+
+  const spots = S.numPlayoffTeams, byes = byeCount(spots);
+  const view = regularSeasonThrough(S, through);
+  const rows = view.rows;
+  const order = [...rows].sort((x, y) => y.now - x.now || y.pf - x.pf);
+  const today = through === Infinity;
+  const settled = today && S.regDone;          // Yahoo has set the field
+  const noGamesLeft = view.left.length === 0;   // the order above is final
+  const cert = settled || noGamesLeft ? null : certainties(rows, view.left, spots, byes);
   const cut = order[spots - 1], firstOut = order[spots];
-  rows.forEach(r => {
-    const canCatch = rows.filter(o => o !== r && o.max >= r.now).length;   // teams that could finish level or ahead
-    const alreadyAhead = rows.filter(o => o !== r && o.now > r.max).length; // teams out of reach
-    const canCatchForBye = canCatch;
-    r.clinched = S.regDone ? r.team.madePlayoffs : (r.team.clinchedFlag || canCatch < spots);
-    r.clinchedBye = S.regDone ? r.team.bye : canCatchForBye < 2;
-    r.eliminated = S.regDone ? !r.team.madePlayoffs : alreadyAhead >= spots;
+  rows.forEach((r, i) => {
     r.pos = order.indexOf(r) + 1;
     r.inField = r.pos <= spots;
+    if (settled) {
+      r.clinched = r.team.madePlayoffs; r.clinchedBye = r.team.bye;
+      r.eliminated = !r.team.madePlayoffs; r.noBye = !r.team.bye;
+    } else if (noGamesLeft) {
+      r.clinched = r.inField; r.clinchedBye = r.pos <= byes;
+      r.eliminated = !r.inField; r.noBye = r.pos > byes;
+    } else {
+      r.clinched = cert[i].in || (today && r.team.clinchedFlag);
+      r.clinchedBye = cert[i].bye;
+      r.eliminated = cert[i].out && !r.clinched;
+      r.noBye = cert[i].noBye || r.eliminated;
+      // Only known when every combination was checked (cert[i].win is null otherwise).
+      const sure = c => (c ? { clinch: c.in, bye: c.bye, out: c.out && !r.clinched, noBye: c.noBye } : null);
+      r.sureIfWin = sure(cert[i].win); r.sureIfLose = sure(cert[i].lose);
+    }
     r.gamesBack = r.inField ? 0 : (cut ? cut.now - r.now : 0);
     r.cushion = r.inField && firstOut ? r.now - firstOut.now : 0;
   });
-  return { rows, order, spots, weeksLeft: Math.max(0, ...rows.map(r => r.left)) };
+  const race = { rows, order, official: order, byKey: view.byKey, left: view.left, spots, byes, through, weeksLeft: view.weeksLeft };
+  memo.set(through, race);
+  return race;
 }
 
 /** Awards for one completed week of a season. */
