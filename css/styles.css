@@ -180,6 +180,92 @@ ul, ol { list-style: none; }
 .game .note { padding: 8px 12px 11px; }
 .mod > .note { padding: 9px 12px; border-top: 1px solid rgba(255, 255, 255, 0.07); }
 .mod > .note.next::before { content: 'Next'; background: var(--red); color: var(--white); }
+.note.result::before { content: 'Recap'; background: var(--yellow); }
+.note.stakes::before { content: 'Stakes'; background: var(--red); color: var(--white); }
+.note.impact::before { content: 'Impact'; background: var(--red); color: var(--white); }
+.game .note + .note { padding-top: 0; }
+
+/* ── Matchup page: two lineups, player by player ────────── */
+.game-link { position: relative; }
+.game .open { display: block; font: 700 11.5px var(--cond); letter-spacing: 0.09em; text-transform: uppercase; color: var(--yellow); padding: 8px 12px 0; }
+.game .open::after { content: ' ›'; }
+.games.one { grid-template-columns: 1fr; max-width: 640px; }
+.game.solo .side { min-height: 60px; }
+.game.solo .side .score { font-size: 44px; }
+.lineup li { display: grid; grid-template-columns: minmax(0, 1fr) 50px 44px 50px minmax(0, 1fr); align-items: center; background: var(--bar); margin-top: 3px; min-height: 46px; }
+.lineup .lp { padding: 5px 10px; min-width: 0; }
+.lineup .lp.r { text-align: right; }
+.lineup .lp b { display: block; font: 700 15.5px/1.15 var(--cond); text-transform: uppercase; letter-spacing: 0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lineup .nf { display: none; }
+.lineup .lp small { display: block; font: 500 11.5px/1.3 var(--text); color: var(--dim); }
+.lineup .lp small.sl { color: var(--dim-2); }
+.lineup .lp small.gm { color: #e4e9ff; font-variant-numeric: tabular-nums; }
+/* A player whose NFL game is on right now: red edge, brighter cell. */
+.lineup .lp.live, .lineup .lv.live { background: rgba(229, 53, 43, 0.16); align-self: stretch; }
+.lineup .lv.live { display: grid; place-items: center; color: var(--white); }
+.lineup .lp.live { box-shadow: inset 4px 0 0 var(--red); display: flex; flex-direction: column; justify-content: center; }
+.lineup .lp.live.r { box-shadow: inset -4px 0 0 var(--red); }
+.lineup .lp.live small.gm { color: var(--white); font-weight: 600; }
+.lineup li.lh .lp small { color: var(--dim); font: 600 11.5px var(--cond); letter-spacing: 0.06em; text-transform: uppercase; }
+.lineup .st-tag { font-style: normal; color: var(--loss); }
+.lineup .lv { font: italic 800 19px var(--cond); font-variant-numeric: tabular-nums; text-align: center; }
+.lineup .ls { font: 700 11.5px var(--cond); letter-spacing: 0.06em; text-align: center; color: var(--deep); background: var(--white); align-self: stretch; display: grid; place-items: center; }
+.lineup li.lh { background: none; min-height: 0; margin-top: 0; padding-top: 6px; }
+.lineup li.lh .lp b { font: 600 11.5px var(--cond); letter-spacing: 0.09em; color: var(--dim-2); }
+.lineup li.lh .ls { background: none; color: var(--dim-2); font-weight: 600; }
+.lineup li.lt { background: var(--panel-h); min-height: 40px; }
+.lineup li.lt .lp { font: 600 11.5px var(--cond); letter-spacing: 0.09em; text-transform: uppercase; color: var(--dim); }
+.lineup li.lt .lv { color: var(--yellow); }
+.lineup li.lt .ls { background: var(--yellow); }
+.lineup.bench .lv { color: var(--dim); font-size: 16px; }
+.lineup.bench .ls { background: var(--bar-hi); color: var(--dim); }
+.links-row { margin-top: 14px; }
+
+/* ── Weekly recap ───────────────────────────────────────── */
+.recap { padding: 13px 12px 12px; }
+.recap-head { font: italic 900 30px/0.98 var(--cond); text-transform: uppercase; letter-spacing: 0.005em; text-wrap: balance; }
+.recap-lead { font: 500 15px/1.5 var(--text); color: #e4e9ff; margin-top: 9px; max-width: 66ch; }
+.movers li { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto 48px; align-items: center; background: var(--bar); margin-top: 3px; padding-right: 12px; min-height: 40px; }
+.movers .who { padding: 4px 6px 4px 10px; min-width: 0; }
+.movers .swing { font: 600 16px var(--cond); color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.movers .swing i { font-style: normal; margin: 0 6px; color: var(--dim-2); }
+.movers .swing b { font: italic 800 19px var(--cond); color: var(--white); }
+.movers .chg { text-align: right; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.chg { font: 700 14px var(--cond); font-variant-numeric: tabular-nums; color: var(--dim-2); white-space: nowrap; }
+.chg.up { color: var(--win); } .chg.dn { color: var(--loss); }
+
+/* ── Playoff odds ───────────────────────────────────────── */
+/* One bar per team: the numbers on top, then its remaining games and what
+   each possible finish is worth, so the odds can be checked by eye. */
+.odds li { display: grid; grid-template-columns: 28px 36px minmax(0, 1fr) 78px 44px 50px; align-items: center; background: var(--bar); margin-top: 3px; padding-right: 12px; }
+.odds li.oh { background: none; margin-top: 0; font: 600 11.5px var(--cond); letter-spacing: 0.09em; text-transform: uppercase; color: var(--dim-2); padding-top: 6px; padding-bottom: 1px; }
+.odds li.oh span:nth-child(3) { padding-left: 10px; }
+.odds .r { text-align: right; }
+.odds .rank { font: italic 800 15px var(--cond); color: var(--dim); text-align: center; grid-row: 1; }
+.odds .badge { grid-row: 1 / span 2; }
+.odds .tx { padding: 7px 4px 3px 10px; min-width: 0; }
+.odds .od { text-align: right; padding-left: 8px; }
+.od .odv { display: block; font: 600 16px/1 var(--cond); color: var(--dim); font-variant-numeric: tabular-nums; }
+.od.main .odv { font: italic 800 20px/1 var(--cond); color: var(--white); }
+.od .bar { min-width: 0; margin-top: 4px; }
+.od .odk { display: inline-block; font: italic 800 12px var(--cond); letter-spacing: 0.05em; text-transform: uppercase; padding: 1px 7px; color: var(--dim-2); }
+.od .odk.in { background: var(--yellow); color: var(--deep); }
+.odds .path { grid-column: 3 / -1; padding: 1px 0 8px 10px; }
+.odds .path p { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 4px; font: 600 13px var(--cond); font-variant-numeric: tabular-nums; }
+.odds .pk { font: 600 10.5px var(--cond); letter-spacing: 0.09em; text-transform: uppercase; color: var(--dim-2); width: 36px; flex: none; }
+.opp { display: inline-flex; align-items: stretch; background: rgba(255, 255, 255, 0.07); }
+.opp i { font: italic 800 11.5px/1 var(--cond); background: var(--chip); padding: 4px 5px; min-width: 24px; text-align: center; }
+.opp b { font: 600 13px/1 var(--cond); padding: 4px 6px; color: var(--white); }
+.opp.live { box-shadow: inset 0 -2px 0 var(--red); }
+.odds .path p.ros { flex-wrap: nowrap; align-items: baseline; font: 500 12.5px/1.35 var(--text); color: var(--dim); }
+.odds .ros > span:last-child { min-width: 0; }
+.odds .ros b { font: italic 800 15px/1 var(--cond); color: var(--white); flex: none; min-width: 26px; }
+.odds .ros b.pos { color: var(--win); } .odds .ros b.neg { color: var(--loss); }
+.odds .ros i { font-style: normal; color: var(--loss); }
+.fin { color: var(--dim); white-space: nowrap; }
+.fin b { font: 700 13px var(--cond); color: var(--white); margin-right: 2px; }
+.fin + .fin::before { content: ''; display: inline-block; width: 1px; height: 10px; background: rgba(255, 255, 255, 0.2); margin-right: 6px; vertical-align: -1px; }
 
 /* ── The Ledger says ────────────────────────────────────── */
 .says li { background: var(--bar); margin-top: 3px; }
@@ -515,6 +601,20 @@ a.mantle-item:hover .mantle-ring { transform: translateY(-4px); }
   .mantle-plate { font-size: 24px; }
   .mantle-line { font-size: 13px; }
   .lb .who { font-size: 19px; }
+  .lineup li { grid-template-columns: minmax(0, 1fr) 84px 60px 84px minmax(0, 1fr); min-height: 52px; }
+  .lineup .nf { display: inline; }
+  .lineup .ns { display: none; }
+  .lineup .lp b { font-size: 18px; }
+  .lineup .lp small { font-size: 12.5px; }
+  .lineup .lv { font-size: 24px; }
+  .recap { padding: 16px 14px 14px; }
+  .recap-top { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+  .recap-top .sub-h { padding-left: 0; }
+  .recap-head { font-size: 44px; }
+  .recap-lead { font-size: 16px; }
+  .odds li { grid-template-columns: 30px 36px minmax(0, 1fr) 110px 64px 60px; }
+  .od.main .odv { font-size: 22px; }
+  .odds .path p { font-size: 14px; }
 }
 @media (max-width: 899px) { .hide-m { display: none; } }
 @media (max-width: 374px) { .brand-icon { display: none; } }

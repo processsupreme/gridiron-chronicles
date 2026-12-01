@@ -1,5 +1,7 @@
 // GET /api/live          → the current season: standings, every matchup, recent transactions
 // GET /api/live?scope=now → standings + this week's scoreboard only (what the app polls)
+// GET /api/live?scope=rosters → every roster with injury statuses and each player's weekly points
+// GET /api/live?scope=matchup&week=12&teams=1,7 → both lineups of one game, player by player
 //
 // Vercel serverless function. Reads Yahoo credentials from environment
 // variables (see api/_yahoo.js) and is cached at the edge, so twelve phones
@@ -8,6 +10,7 @@
 'use strict';
 
 const yahoo = require('./_yahoo');
+const nfl = require('./_nfl');
 
 function cacheHeader(season) {
   // max-age=0: browsers always ask; the edge (s-maxage) is what absorbs the load.
@@ -33,11 +36,35 @@ module.exports = async function handler(req, res) {
   }
 
   const url = new URL(req.url, 'http://localhost');
-  const full = url.searchParams.get('scope') !== 'now';
+  const scope = url.searchParams.get('scope');
+  const full = scope !== 'now';
 
   try {
     const token = await yahoo.getAccessToken(creds);
     const leagueKey = await yahoo.discoverLeagueKey(token, process.env.YAHOO_LEAGUE_KEY);
+    if (scope === 'matchup') {
+      const week = parseInt(url.searchParams.get('week'), 10);
+      const teams = String(url.searchParams.get('teams') || '').split(',').map(x => parseInt(x, 10));
+      if (!(week >= 1 && week <= 25) || teams.length !== 2 || !teams.every(t => t >= 1 && t <= 40)) {
+        res.statusCode = 400;
+        res.setHeader('Cache-Control', 'no-store');
+        return res.end(JSON.stringify({ ok: false, error: 'bad_request' }));
+      }
+      // The NFL feed is fetched alongside and is allowed to fail: lineups never wait on it.
+      const [lineups, games] = await Promise.all([yahoo.fetchLineups(token, leagueKey, week, teams), nfl.fetchNflWeek(week)]);
+      lineups.nfl = games;
+      res.statusCode = 200;
+      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=20, stale-while-revalidate=120');
+      return res.end(JSON.stringify({ ok: true, fetched_at: new Date().toISOString(), lineups }));
+    }
+    if (scope === 'rosters') {
+      // About ninety Yahoo calls when cold, so the edge holds on to it: injury
+      // designations move a few times a day, not a few times a minute.
+      const rosters = await yahoo.fetchRosters(token, leagueKey);
+      res.statusCode = 200;
+      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=600, stale-while-revalidate=3600');
+      return res.end(JSON.stringify({ ok: true, fetched_at: new Date().toISOString(), rosters }));
+    }
     const snapshot = await yahoo.fetchSeason(token, leagueKey, { full, transactions: full });
     res.statusCode = 200;
     res.setHeader('Cache-Control', cacheHeader(snapshot.season));

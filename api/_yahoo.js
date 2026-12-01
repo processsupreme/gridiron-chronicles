@@ -305,8 +305,124 @@ async function fetchSeason(token, leagueKey, { full = true, transactions = true 
   };
 }
 
+// ── Rosters ──────────────────────────────────────────────────
+// Who is on every team right now, how healthy they are, and what each player
+// has scored each week. The forecast uses this to rate the lineup a team can
+// actually field, instead of assuming it will keep scoring its season average.
+
+const STARTING_BENCH = new Set(['BN', 'IR', 'IR+', 'NA']);
+
+/** Starting slots from league settings: [{ pos: 'QB', count: 1 }, …] without bench or IR. */
+function parseRosterSlots(settingsJson) {
+  return list(find(settingsJson, 'roster_positions'), 'roster_position')
+    .map(r => ({ pos: String(r.position || ''), count: int(r.count, 0) }))
+    .filter(r => r.pos && r.count > 0 && !STARTING_BENCH.has(r.pos));
+}
+
+/** Every team's roster from `league/…/teams/roster`. */
+function parseRosters(json) {
+  return list(find(json, 'teams'), 'team').map(t => {
+    const meta = flat(t[0]);
+    const players = list(find(find(t, 'roster') || {}, 'players'), 'player').map(p => {
+      const m = flat(p[0]);
+      const slot = flat(find(p, 'selected_position') || {}).position || 'BN';
+      return {
+        key: m.player_key || '',
+        name: (m.name && m.name.full) || 'Unknown',
+        pos: String(m.display_position || '').split(',')[0],
+        elig: list(m.eligible_positions, 'position').map(String),
+        nfl: m.editorial_team_abbr || '',
+        bye: int(m.bye_weeks && m.bye_weeks.week, 0) || null,
+        status: String(m.status || ''),   // '', Q, D, O, IR, PUP-R, NA, SUSP…
+        note: String(m.injury_note || ''),
+        slot: String(slot),
+      };
+    }).filter(p => p.key);
+    return { team_key: meta.team_key || '', players };
+  }).filter(t => t.team_key);
+}
+
+/** Fantasy points for a batch of players in one week: Map(player_key → points). */
+function parsePlayerPoints(json) {
+  const out = new Map();
+  list(find(json, 'players'), 'player').forEach(p => {
+    const m = flat(p[0]), pp = find(p, 'player_points');
+    if (m.player_key) out.set(m.player_key, pp ? num(pp.total, 0) : 0);
+  });
+  return out;
+}
+
+// A finished week's points never change, so a warm function reuses them.
+const _points = new Map(); // "leagueKey|week|player_key" → points
+
+async function fetchRosters(token, leagueKey) {
+  const settingsJson = await yget(token, 'league/' + leagueKey + '/settings');
+  const meta = flat((find(settingsJson, 'league') || [])[0] || {});
+  const currentWeek = int(meta.current_week, 1), startWeek = int(meta.start_week, 1);
+  const slots = parseRosterSlots(settingsJson);
+  const teams = parseRosters(await yget(token, 'league/' + leagueKey + '/teams/roster'));
+
+  const keys = [...new Set(teams.flatMap(t => t.players.map(p => p.key)))];
+  const jobs = [];
+  for (let week = startWeek; week < currentWeek; week++) {
+    const need = keys.filter(k => !_points.has(leagueKey + '|' + week + '|' + k));
+    for (let i = 0; i < need.length; i += 25) jobs.push({ week, batch: need.slice(i, i + 25) });
+  }
+  const worker = async () => {
+    while (jobs.length) {
+      const job = jobs.shift();
+      const got = parsePlayerPoints(await yget(token, 'league/' + leagueKey + '/players;player_keys=' + job.batch.join(',') + '/stats;type=week;week=' + job.week));
+      job.batch.forEach(k => _points.set(leagueKey + '|' + job.week + '|' + k, got.has(k) ? got.get(k) : null));
+    }
+  };
+  await Promise.all(Array.from({ length: 6 }, worker));
+
+  teams.forEach(t => t.players.forEach(p => {
+    p.pts = [];
+    for (let week = startWeek; week < currentWeek; week++) p.pts.push(_points.get(leagueKey + '|' + week + '|' + p.key) ?? null);
+  }));
+  return { season: int(meta.season), league_key: meta.league_key || leagueKey, week: currentWeek, start_week: startWeek, slots, teams };
+}
+
+// ── One matchup, player by player ────────────────────────────
+
+/** A team's lineup for one week: who was in which slot, what he scored, and
+ *  the stats behind it (only the ones that aren't zero). */
+function parseTeamWeek(json) {
+  const team = find(json, 'team') || [];
+  const meta = flat(team[0] || {});
+  const players = list(find(find(json, 'roster') || {}, 'players'), 'player').map(p => {
+    const m = flat(p[0]);
+    const pp = find(p, 'player_points');
+    const stats = {};
+    list((find(p, 'player_stats') || {}).stats, 'stat').forEach(st => { const v = num(st.value, 0); if (v) stats[st.stat_id] = v; });
+    return {
+      key: m.player_key || '',
+      name: (m.name && m.name.full) || 'Unknown',
+      pos: String(m.display_position || '').split(',')[0],
+      nfl: m.editorial_team_abbr || '',
+      bye: int(m.bye_weeks && m.bye_weeks.week, 0) || null,
+      status: String(m.status || ''),
+      note: String(m.injury_note || ''),
+      slot: String(flat(find(p, 'selected_position') || {}).position || 'BN'),
+      points: pp ? num(pp.total, 0) : 0,
+      stats,
+    };
+  }).filter(p => p.key);
+  return { team_key: meta.team_key || '', players };
+}
+
+/** Both lineups of one matchup. `teamNumbers` are the ".t.N" numbers, so the
+ *  caller can never point this at another league. */
+async function fetchLineups(token, leagueKey, week, teamNumbers) {
+  const teams = await Promise.all(teamNumbers.map(n =>
+    yget(token, 'team/' + leagueKey + '.t.' + n + '/roster;week=' + week + '/players/stats;type=week;week=' + week).then(parseTeamWeek)));
+  return { league_key: leagueKey, week, teams };
+}
+
 module.exports = {
   KNOWN_LEAGUE_KEY, readCreds, getAccessToken, yget, discoverLeagueKey, fetchSeason,
+  fetchRosters, parseRosters, parseRosterSlots, parsePlayerPoints, fetchLineups, parseTeamWeek,
   // exported for tests
   flat, list, find, parseMatchup, parseStandings, parseScoreboard, parseTransactions, dedupeMatchups,
 };

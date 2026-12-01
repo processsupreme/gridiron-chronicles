@@ -5,8 +5,9 @@
 // dynamic string passes through esc() — team names are typed by league-mates.
 
 import { buildLeague, series, rankOf, playoffRace, ordinal, POLICY, CLOSE_MARGIN, BLOWOUT_MARGIN } from './league.js';
-import { createLiveFeed, mergeSeasons, nflWindow } from './live.js';
-import { matchupNotes, seasonStorylines, archiveStorylines, weekRecap, franchiseNotes, versusNotes, currentStreak, shortName, cleanName, scoreRank, plural } from './insights.js';
+import { createLiveFeed, mergeSeasons, nflWindow, fetchLineups } from './live.js';
+import { matchupNotes, seasonStorylines, archiveStorylines, weekRecap, weekStory, resultNote, impactNote, stakesNote, franchiseNotes, versusNotes, currentStreak, shortName, cleanName, scoreRank, plural } from './insights.js';
+import { oddsBoard, oddsText, FORECAST_FROM_WEEK } from './odds.js';
 
 // League lore that no data feed knows. Keyed by season.
 const SEASON_NOTES = { 2022: 'Aided by the Damar Hamlin injury.' };
@@ -19,6 +20,7 @@ const state = {
   frSort: { key: 'winPct', dir: -1 },
   lastPath: null, lastSig: '', prevScores: new Map(),
   livePending: false, // first-ever visit: the live season hasn't answered yet
+  lineups: { id: '', data: null, loading: false, failed: false }, // the matchup page's two lineups
 };
 let feed = null;
 
@@ -63,8 +65,11 @@ const mono = name => {
 const badge = name => '<span class="badge" aria-hidden="true">' + esc(mono(name)) + '</span>';
 const teamCell = (T, sub) => '<td class="team"><div class="tc">' + badge(T.name) + '<div class="tx">' + teamLink(T) + (sub ? '<span class="tp">' + sub + '</span>' : '') + '</div></div></td>';
 
+const teamNo = key => String(key).split('.t.')[1] || '';
+const matchupHref = g => '#/matchup/' + g.week + '/' + teamNo(g.a.key);
+
 // ── Now ──────────────────────────────────────────────────────
-function gameCard(L, S, g, { minor = false } = {}) {
+function gameCard(L, S, g, { minor = false, solo = false } = {}) {
   const live = g.status === 'midevent' && (g.a.pts > 0 || g.b.pts > 0), pre = !g.played && !live;
   const side = (me, opp) => {
     const T = S.teams.get(me.key);
@@ -77,7 +82,7 @@ function gameCard(L, S, g, { minor = false } = {}) {
       badge(me.name) +
       '<span class="tname">' + esc(shortName(me.name)) + '<span class="trec">' + rec(T.reg.w, T.reg.l, T.reg.t) + seed + '</span></span>' +
       score +
-      (live && me.proj != null ? '<span class="proj">projected ' + f1(me.proj) + '</span>' : pre && me.proj != null ? '<span class="proj">projected</span>' : '') +
+      (live && me.proj != null ? '<span class="proj">projected before kickoff ' + f1(me.proj) + '</span>' : pre && me.proj != null ? '<span class="proj">projected</span>' : '') +
       '</div>';
   };
   // Win probability: each end of the bar is labelled with its team, and the
@@ -90,18 +95,28 @@ function gameCard(L, S, g, { minor = false } = {}) {
     prob = '<div class="prob" role="img" aria-label="Win probability: ' + an + ' ' + pa + '%, ' + bn + ' ' + pb + '%"><i class="' + fa + '" style="width:' + pa + '%"></i><i class="' + fb + '" style="width:' + pb + '%"></i></div>' +
       '<div class="prob-cap" aria-hidden="true"><span class="pl' + fa + '"><b>' + pa + '%</b> ' + an + '</span><span class="pm">to win</span><span class="pr' + fb + '">' + bn + ' <b>' + pb + '%</b></span></div>';
   }
-  const notes = g.kind === 'consolation' ? { line: '' } : matchupNotes(L, g);
-  const noteText = [notes.line, ...(notes.more || []).slice(0, 1)].filter(Boolean).join(' ');
-  const href = g.a.fid && g.b.fid ? '#/versus/' + g.a.fid + '/' + g.b.fid : '#/season/' + S.year;
-  return '<article class="' + cls('game', live && isHot(S) && 'is-live', minor && 'minor') + '">' +
-    '<a class="game-link" href="' + href + '" aria-label="' + esc(g.a.name + ' versus ' + g.b.name) + '">' + side(g.a, g.b) + side(g.b, g.a) + prob + '</a>' +
-    (noteText ? '<p class="note">' + esc(noteText) + '</p>' : '') +
-    '</article>';
+  // A finished game says what happened; an upcoming one says what history
+  // and the playoff race have riding on it.
+  let noteHtml = '';
+  if (g.played) {
+    const result = resultNote(L, S, g), impact = impactNote(L, S, g);
+    noteHtml = (result ? '<p class="note result">' + esc(result) + '</p>' : '') + (impact ? '<p class="note impact">' + esc(impact) + '</p>' : '');
+  } else if (g.kind !== 'consolation') {
+    const notes = matchupNotes(L, g), stakes = stakesNote(S, g);
+    const history = [notes.line, ...(notes.more || []).slice(0, 1)].filter(Boolean).join(' ');
+    noteHtml = (history ? '<p class="note">' + esc(history) + '</p>' : '') + (stakes ? '<p class="note stakes">' + esc(stakes) + '</p>' : '');
+  }
+  // A card opens its matchup page (both lineups, player by player). On that page it is the header.
+  const bugs = side(g.a, g.b) + side(g.b, g.a) + prob;
+  return '<article class="' + cls('game', live && isHot(S) && 'is-live', minor && 'minor', solo && 'solo') + '">' +
+    (solo ? '<div class="game-link">' + bugs + '</div>'
+      : '<a class="game-link" href="' + matchupHref(g) + '" aria-label="' + esc(g.a.name + ' versus ' + g.b.name + ': open the matchup') + '">' + bugs + '<span class="open" aria-hidden="true">Lineups and live scoring</span></a>') +
+    noteHtml + '</article>';
 }
 
 function standingsTable(L, S) {
   const race = S.regDone ? null : playoffRace(S);
-  const rows = race ? race.order : S.table.map(T => ({ team: T }));
+  const rows = race ? race.official : S.table.map(T => ({ team: T }));
   const showRace = race && rows.some(r => r.team.reg.g > 0);
   let html = '<div class="tbl-wrap"><table class="tbl"><thead><tr><th></th><th>Team</th><th class="n">W–L</th><th class="n">PF</th><th class="n hide-s">PA</th><th class="c">Streak</th><th class="c hide-s">Last 5</th><th class="n hide-m">vs. everyone</th><th class="n hide-m">Luck</th></tr></thead><tbody>';
   rows.forEach((r, i) => {
@@ -142,10 +157,91 @@ function wireList(tx) {
   return '<section class="section mod">' + sec('The wire', 'Adds, drops, trades') + '<ul class="wire">' + items + '</ul></section>';
 }
 
-function recapBlock(L, S, week) {
+function awardTiles(L, S, week) {
   const items = weekRecap(L, S, week);
   if (!items.length) return '';
   return '<dl class="awards">' + items.map(a => '<div class="award"><dt>' + esc(a.label) + '</dt><dd class="v">' + esc(a.value) + '</dd><dd class="t">' + esc(a.text) + '</dd></div>').join('') + '</dl>';
+}
+
+const delta = d => { const v = Math.round(d * 100); return v ? '<span class="chg ' + (v > 0 ? 'up' : 'dn') + '">' + (v > 0 ? '▲' : '▼') + Math.abs(v) + '</span>' : '<span class="chg">–</span>'; };
+
+// The write-up of a finished week: headline, lead, who moved in the playoff
+// race, and the awards. `brief` is the version that sits on the Now page.
+function recapBody(L, S, week, { brief = false } = {}) {
+  const story = weekStory(L, S, week);
+  if (!story) return awardTiles(L, S, week);
+  let html = '<div class="recap"><h3 class="recap-head">' + esc(story.headline) + '</h3><p class="recap-lead">' + esc(story.lead.join(' ')) + '</p></div>';
+  if (!brief && story.movers.length) {
+    html = '<div class="recap-top">' + html + '<div><h4 class="sub-h">Playoff odds, before and after</h4><ul class="movers">' + story.movers.map(m =>
+      '<li>' + badge(m.team.name) + '<span class="who">' + teamLink(m.team) + '</span><span class="swing">' + esc(m.from) + '<i aria-hidden="true">→</i><span class="sr">to</span><b>' + esc(m.to) + '</b></span>' + delta(m.delta) + '</li>').join('') + '</ul></div></div>';
+  }
+  // On the Now page the coming week's cards already carry their own stakes.
+  if (!brief && story.next) html += '<p class="note next">' + esc(story.next.text) + '</p>';
+  return html + awardTiles(L, S, week);
+}
+
+// "Brock Purdy" → "Purdy"; "Kenneth Walker III" → "Walker"; a defence keeps its name.
+const lastName = name => { const w = String(name).replace(/,?\s+(Jr\.?|Sr\.?|II|III|IV|V)$/i, '').trim().split(/\s+/); return w[w.length - 1]; };
+
+// What the roster says, in words: how the lineup compares with an average
+// team's, what injuries are costing it, and who is hurt.
+const STATUS_WORD = { O: 'out', D: 'doubtful', Q: 'questionable' };
+function rosterLine(o) {
+  if (!o) return '';
+  const edge = Math.round(o.edge), cost = Math.round(o.cost);
+  const hurt = o.hurt.filter(h => h.starter || h.value >= 8);
+  const names = hurt.slice(0, 4).map(h => esc(lastName(h.name)) + ' <i>' + esc(STATUS_WORD[h.status] || h.status) + '</i>').join(', ') + (hurt.length > 4 ? ' and ' + (hurt.length - 4) + ' more' : '');
+  const versus = edge ? 'points a week ' + (edge > 0 ? 'better' : 'worse') + ' than the average lineup.' : 'Level with the average lineup.';
+  const health = !hurt.length ? ' Healthy.' : cost >= 3 ? ' Injuries cost ' + cost + ': ' + names + '.' : ' Hurt: ' + names + '.';
+  return '<p class="ros"><span class="pk">Roster</span>' + (edge ? '<b class="' + (edge > 0 ? 'pos' : 'neg') + '">' + (edge > 0 ? '+' : '−') + Math.abs(edge) + '</b>' : '') + '<span>' + versus + health + '</span></p>';
+}
+
+// Playoff and bye odds for every team while the regular season is still going.
+// Each row shows its working: who the team still plays (with its chance in each
+// game) and what its odds are at every record it can still finish with.
+function oddsModule(S) {
+  if (S.regDone || S.lastPlayedWeek < FORECAST_FROM_WEEK) return '';
+  const board = oddsBoard(S);
+  if (!board.weeksLeft) return '';
+  const since = board.sinceWeek;
+  const pctOf = p => Math.round(p * 100) + '%';
+  // The playoff number carries a bar; the bye number is the quieter second column.
+  const cell = (p, certain, yes, no, main) => {
+    const klass = 'od' + (main ? ' main' : '');
+    if (certain) return '<span class="' + klass + '"><span class="odk ' + (p ? 'in' : 'out') + '">' + (p ? yes : no) + '</span></span>';
+    return '<span class="' + klass + '"><span class="odv">' + oddsText(p) + '</span>' + (main ? bar(p, 'gold') : '') + '</span>';
+  };
+  const game = g => {
+    const label = 'Week ' + g.week + ' vs. ' + shortName(g.opp.name) + ': ' + oddsText(g.p) + ' to win' + (g.live ? ', in progress' : '');
+    return '<span class="opp' + (g.live ? ' live' : '') + '" title="' + esc(label) + '"><i aria-hidden="true">' + esc(mono(g.opp.name)) + '</i><span class="sr">' + esc(label) + '</span><b aria-hidden="true">' + oddsText(g.p) + '</b></span>';
+  };
+  let html = '<ul class="odds"><li class="oh" aria-hidden="true"><span></span><span></span><span>Team</span><span class="r">Playoffs</span><span class="r">Bye</span>' + (since ? '<span class="r">This wk</span>' : '<span></span>') + '</li>';
+  board.rows.forEach((r, i) => {
+    const T = r.team, sure = r.clinched || r.eliminated;
+    // Only spell out the finishes for a team whose fate is still open.
+    const open = !sure && r.playoffs > 0.005 && r.playoffs < 0.995;
+    const finishes = open ? r.finishes.filter(f => f.p >= 0.02) : [];
+    html += '<li><span class="rank">' + (i + 1) + '</span>' + badge(T.name) +
+      '<span class="tx">' + teamLink(T) + '<span class="tp">' + rec(r.record.w, r.record.l, r.record.t) + '</span></span>' +
+      cell(r.playoffs, sure, 'Clinched', 'Out', true) +
+      cell(r.bye, r.clinchedBye || r.noBye, 'Clinched', '–', false) +
+      '<span class="r" title="Change in playoff odds since Week ' + since + ' kicked off">' + (since && r.was ? delta(r.playoffs - r.was.playoffs) : '') + '</span>' +
+      '<div class="path">' + rosterLine(r.roster) +
+        (r.games.length ? '<p><span class="pk">Left</span>' + r.games.map(game).join('') + '</p>' : '') +
+        (finishes.length ? '<p><span class="pk">Finish</span>' + finishes.map(f => '<span class="fin"><b>' + rec(f.w, f.l, f.t) + '</b> ' + oddsText(f.playoffs) + '</span>').join('') + '</p>' : '') +
+      '</div></li>';
+  });
+  const asOf = S.rosters && S.rosters.fetched_at ? new Date(S.rosters.fetched_at) : null;
+  const stamp = asOf && !isNaN(asOf) ? ' as of ' + asOf.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : '';
+  html += '</ul><p class="legend">' +
+    '<span><b>What is fact and what is estimate:</b> “Clinched” and “Out” are facts. They appear only when no combination of the remaining results can change them, and only once scores are final. Every percentage is an estimate.</span>' +
+    (board.rosterWeek ? '<span><b>Roster:</b> the best lineup the team can field in Week ' + board.rosterWeek + ' against the league average, from what each player scores when he plays, his bye, and his injury status on Yahoo' + stamp + '. This is what sets the chances below it.</span>'
+      : '<span>Rosters aren’t loaded, so teams are rated by their scoring this season, not by who is healthy.</span>') +
+    '<span><b>Left:</b> who the team still plays, and its chance to win each game. <b>Finish:</b> its playoff odds at each record it can still end on.</span>' +
+    '<span>The rest of the schedule is played out ' + board.sims.toLocaleString() + ' times. Top ' + board.spots + ' get in' + (board.byes ? ', top ' + board.byes + ' get a bye' : '') + '; ties go to points for. Points already scored in games in progress count toward that.</span>' +
+    (since ? '<span><b>This wk:</b> how many points the playoff odds have moved since Week ' + since + ' kicked off.</span>' : '') + '</p>';
+  const live = S.liveNow && board.nextWeek === S.currentWeek;
+  return '<section class="section mod" id="odds">' + sec('Playoff odds', live ? 'Moving with the scores' : plural(board.weeksLeft, 'week') + ' to play') + html + '</section>';
 }
 
 function viewNow(parts) {
@@ -181,7 +277,7 @@ function viewNow(parts) {
   }
   html += '</section>';
 
-  if (done) html += '<section class="section mod">' + sec('Week ' + week + ' in the books') + recapBlock(L, S, week) + '</section>';
+  if (done) html += '<section class="section mod" id="recap">' + sec('Week ' + week + ' recap', 'Final') + recapBody(L, S, week) + '</section>';
 
   let stories = seasonStorylines(L, S).slice(0, 7);
   const storyTitle = 'The Ledger says';
@@ -192,14 +288,133 @@ function viewNow(parts) {
 
   const lastWeek = S.lastPlayedWeek;
   const lastRecap = !done && lastWeek && lastWeek !== week
-    ? '<section class="section mod">' + sec('Last week', 'Week ' + lastWeek + ' awards', '<a class="more" href="#/now/week/' + lastWeek + '">Scores</a>') + recapBlock(L, S, lastWeek) + '</section>' : '';
+    ? '<section class="section mod">' + sec('Last week', 'Week ' + lastWeek + ' recap', '<a class="more" href="#/now/week/' + lastWeek + '">Scores</a>') + recapBody(L, S, lastWeek, { brief: true }) + '</section>' : '';
 
-  html += '<div class="cols"><div>' + standingsHtml + lastRecap + '</div><div>' + storiesHtml + wireList(state.live && state.live.transactions) + '</div></div>';
+  html += '<div class="cols"><div>' + standingsHtml + oddsModule(S) + lastRecap + '</div><div>' + storiesHtml + wireList(state.live && state.live.transactions) + '</div></div>';
   // What gets texted from this page: the week's state, then its headline.
-  const recap = done ? weekRecap(L, S, week)[0] : null;
-  const share = 'BKGFFL Week ' + week + (live ? ' is underway.' : done ? ' is final.' : ' is coming up.') +
-    (recap ? ' High score: ' + recap.text.split('.')[0] + ', ' + recap.value + '.' : stories[0] ? ' ' + stories[0].text : '');
+  const story = done ? weekStory(L, S, week) : null;
+  const share = story ? 'BKGFFL Week ' + week + ' recap: ' + story.headline + '. ' + story.lead.slice(0, 2).join(' ')
+    : 'BKGFFL Week ' + week + (live ? ' is underway.' : done ? ' is final.' : ' is coming up.') + (stories[0] ? ' ' + stories[0].text : '');
   return { html, title: 'Week ' + week, tab: 'now', share };
+}
+
+// ── Matchup: both lineups, player by player ──────────────────
+// "Jayden Daniels" → "J. Daniels" for narrow screens; a defence or a short first name stays as it is.
+const briefName = name => { const w = String(name).split(/\s+/); return w.length < 2 || w[0].length <= 2 ? String(name) : w[0][0] + '. ' + w.slice(1).join(' '); };
+const SLOT_ORDER = ['QB', 'RB', 'WR', 'TE', 'W/R/T', 'W/R', 'W/T', 'Q/W/R/T', 'K', 'DEF'];
+const BENCH = new Set(['BN', 'IR', 'IR+', 'NA']);
+const STAT_GROUPS = [
+  // [stat ids, how the group reads]
+  [[4, 5, 6], st => [st[4] && st[4] + ' pass yds', st[5] && st[5] + ' TD', st[6] && st[6] + ' INT']],
+  [[9, 10], st => [st[9] && st[9] + ' rush yds', st[10] && st[10] + ' TD']],
+  [[11, 12, 13], st => [st[11] && st[11] + ' rec', st[12] && st[12] + ' yds', st[13] && st[13] + ' TD']],
+  [[19, 20, 21, 22, 23, 29], st => { const fg = [19, 20, 21, 22, 23].reduce((n, k) => n + (st[k] || 0), 0); return [fg && fg + ' FG', st[29] && st[29] + ' XP']; }],
+  [[31, 32, 33, 34, 35], st => [st[31] != null && st[31] + ' pts allowed', st[32] && st[32] + (st[32] === 1 ? ' sack' : ' sacks'), st[33] && st[33] + ' INT', st[34] && st[34] + ' fum rec', st[35] && st[35] + ' TD']],
+  [[15, 49], st => [(st[15] || st[49]) && (st[15] || st[49]) + ' return TD']],
+  [[16], st => [st[16] && st[16] + ' two-pt']],
+  [[18], st => [st[18] && st[18] + (st[18] === 1 ? ' fumble lost' : ' fumbles lost')]],
+];
+const statLine = stats => STAT_GROUPS.map(([ids, read]) => (ids.some(k => stats[k] != null) ? read(stats).filter(Boolean).join(', ') : '')).filter(Boolean).join('; ');
+
+// The NFL game a player is in, as Yahoo words it: "Final, W 26–23 vs BAL",
+// "3rd 5:20, 24–14 @ TB", or the kickoff time.
+function nflLine(n) {
+  const where = (n.home ? 'vs ' : '@ ') + n.opp;
+  if (n.state === 'post') return n.detail + ', ' + (n.won === null ? 'T' : n.won ? 'W' : 'L') + ' ' + n.us + '–' + n.them + ' ' + where;
+  if (n.state === 'in') return n.detail + ', ' + n.us + '–' + n.them + ' ' + where;
+  const at = new Date(n.start);
+  return (isNaN(at) ? '' : at.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }) + ' ') + where;
+}
+
+function lineupTable(g, data) {
+  const final = g.played, nfl = data.nfl || null;
+  const side = key => { const t = data.teams.find(x => x.team_key === key); return t ? t.players : []; };
+  const order = p => { const i = SLOT_ORDER.indexOf(p.slot); return i < 0 ? 99 : i; };
+  const split = ps => ({ start: ps.filter(p => !BENCH.has(p.slot)).sort((x, y) => order(x) - order(y)), bench: ps.filter(p => BENCH.has(p.slot)).sort((x, y) => (x.slot === 'BN' ? 0 : 1) - (y.slot === 'BN' ? 0 : 1) || y.points - x.points) });
+  const A = split(side(g.a.key)), B = split(side(g.b.key));
+  const game = p => (nfl && p ? nfl[String(p.nfl).toUpperCase()] || null : null);
+  const scored = p => p.points !== 0 || Object.keys(p.stats || {}).length > 0;
+  // Has his game kicked off? The NFL feed says so outright; without it, any stat on the board does.
+  const started = p => { const n = game(p); return n ? n.state !== 'pre' : scored(p) || final; };
+  const isLive = p => { const n = game(p); return !!n && n.state === 'in'; };
+  const score = p => (!p ? '' : p.bye === g.week ? 'Bye' : started(p) ? pts(p.points) : '–');
+  const who = (p, right) => {
+    if (!p) return '<span class="lp' + (right ? ' r' : '') + '"></span>';
+    const tag = p.status ? ' <i class="st-tag">' + esc(STATUS_WORD[p.status] || p.status) + '</i>' : '';
+    const n = game(p), line = scored(p) ? statLine(p.stats || {}) : '';
+    return '<span class="' + cls('lp', right && 'r', isLive(p) && 'live') + '"><b><span class="nf">' + esc(p.name) + '</span><span class="ns" aria-hidden="true">' + esc(briefName(p.name)) + '</span></b><small>' + esc([p.pos, p.nfl].filter(Boolean).join(', ')) + tag + '</small>' +
+      (n ? '<small class="gm">' + esc(nflLine(n)) + '</small>' : '') + (line ? '<small class="sl">' + esc(line) + '</small>' : '') + '</span>';
+  };
+  const rows = (xs, ys, slotOf) => {
+    let out = '';
+    for (let i = 0; i < Math.max(xs.length, ys.length); i++) {
+      const a = xs[i], b = ys[i];
+      out += '<li>' + who(a, false) + '<span class="' + cls('lv', a && isLive(a) && 'live') + '">' + score(a) + '</span><span class="ls">' + esc(slotOf(a, b)) + '</span><span class="' + cls('lv', b && isLive(b) && 'live') + '">' + score(b) + '</span>' + who(b, true) + '</li>';
+    }
+    return out;
+  };
+  const sum = xs => (xs.some(started) || final ? pts(xs.reduce((n, p) => n + p.points, 0)) : '–');
+  // "Players remaining", the way Yahoo counts it: starters whose game isn't final yet.
+  const remaining = xs => {
+    if (!nfl) return '';
+    const playing = xs.filter(isLive).length, toCome = xs.filter(p => { const n = game(p); return n && n.state === 'pre' && p.bye !== g.week; }).length;
+    return !playing && !toCome ? 'All players final' : [playing && playing + ' playing now', toCome && toCome + ' yet to play'].filter(Boolean).join(', ');
+  };
+  return '<ul class="lineup">' +
+    '<li class="lh"><span class="lp"><b>' + esc(shortName(g.a.name)) + '</b><small>' + esc(remaining(A.start)) + '</small></span><span class="lv"></span><span class="ls">Pos</span><span class="lv"></span><span class="lp r"><b>' + esc(shortName(g.b.name)) + '</b><small>' + esc(remaining(B.start)) + '</small></span></li>' +
+    rows(A.start, B.start, (a, b) => (a || b).slot) +
+    '<li class="lt"><span class="lp">Starters</span><span class="lv">' + sum(A.start) + '</span><span class="ls">Total</span><span class="lv">' + sum(B.start) + '</span><span class="lp r">Starters</span></li>' +
+    '</ul><h4 class="sub-h">Bench</h4><ul class="lineup bench">' + rows(A.bench, B.bench, (a, b) => ((a || b).slot === 'BN' ? 'BN' : (a || b).slot)) + '</ul>';
+}
+
+function viewMatchup(parts) {
+  const L = state.L, S = L.current || L.latest;
+  const week = +parts[1];
+  const g = S && S.games.find(x => x.week === week && [x.a.key, x.b.key].some(k => teamNo(k) === parts[2]));
+  if (!g) return notFound('That matchup isn’t on the schedule.');
+  const id = S.year + ':' + week + ':' + [teamNo(g.a.key), teamNo(g.b.key)].sort().join('-');
+  const live = g.underway, ln = state.lineups;
+  const have = ln.id === id && ln.data;
+  const roundIdx = S.postWeeks.indexOf(week);
+  const phase = g.kind === 'playoff' ? ROUND_NAME[g.round] || 'Playoffs' : g.kind === 'consolation' ? 'Consolation, doesn’t count' : 'Regular season';
+  const pill = live && isHot(S) ? '<span class="pill live">Live</span>' : live ? '<span class="pill">In progress</span>' : g.played ? '<span class="pill">Final</span>' : '<span class="pill">Upcoming</span>';
+  const when = have && ln.data.fetched_at ? new Date(ln.data.fetched_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+
+  let html = '<a class="crumb" href="#/now/week/' + week + '">‹ Week ' + week + '</a>' +
+    '<section class="section"><p class="week-meta" style="margin:0 0 10px">' + pill + '<span>Week ' + week + ', ' + esc(phase.toLowerCase()) + '</span></p>' +
+    '<div class="games one">' + gameCard(L, S, g, { solo: true, minor: false }) + '</div></section>';
+
+  html += '<section class="section mod">' + sec('Lineups', have ? (live ? 'Updated ' + when : g.played ? 'Final' : 'As set now') : '') +
+    (have ? lineupTable(g, ln.data)
+      : ln.id === id && ln.failed ? '<p class="mod-sub">Lineups aren’t available right now. The score above still updates.</p>'
+      : '<p class="mod-sub">Loading both lineups…</p>') +
+    (have ? '<p class="legend"><span>Points and stats come from Yahoo' + (ln.data.nfl ? ', game scores and clocks from ESPN' : '') + (live ? '. Both refresh every 30 seconds while this page is open' : '') + '. ' +
+      (ln.data.nfl ? 'A red edge marks a player whose game is on right now; a dash means his game hasn’t kicked off.' : 'A dash means the player hasn’t recorded anything yet.') + '</span></p>' : '') +
+    '</section>';
+
+  if (g.a.fid && g.b.fid) html += '<p class="links-row"><a class="more" href="#/versus/' + g.a.fid + '/' + g.b.fid + '">Every meeting between these two</a></p>';
+  const share = shortName(g.a.name) + ' ' + (g.played || live ? pts(g.a.pts) : '') + (g.played || live ? ', ' : ' vs. ') + shortName(g.b.name) + (g.played || live ? ' ' + pts(g.b.pts) : '') +
+    (g.played ? ' (final, Week ' + week + ').' : live ? ' (live, Week ' + week + ').' : ', Week ' + week + '.');
+  return { html, title: shortName(g.a.name) + ' vs. ' + shortName(g.b.name), tab: 'now', share, matchup: { id, week, a: teamNo(g.a.key), b: teamNo(g.b.key), live: live && !g.played } };
+}
+
+// Keeps the open matchup's lineups fresh: one load on arrival, then every 30
+// seconds while its games are being played and the page is on screen.
+let lineupTimer = null;
+function followMatchup(m) {
+  clearTimeout(lineupTimer);
+  if (!m) return;
+  const ln = state.lineups;
+  const load = async () => {
+    if (state.lineups.loading) return;
+    state.lineups.loading = true;
+    const data = await fetchLineups(m.week, m.a, m.b);
+    state.lineups = { id: m.id, data: data || (state.lineups.id === m.id ? state.lineups.data : null), loading: false, failed: !data, at: Date.now() };
+    if (currentParts()[0] === 'matchup') render({ keepScroll: true });
+  };
+  const fresh = ln.id === m.id && (ln.data || ln.failed) && Date.now() - (ln.at || 0) < (m.live ? 25_000 : 5 * 60_000);
+  if (!fresh && !ln.loading) { if (ln.id !== m.id) state.lineups = { id: m.id, data: null, loading: false, failed: false }; load(); return; }
+  if (m.live && !document.hidden) lineupTimer = setTimeout(() => { if (currentParts()[0] === 'matchup') load(); }, 30_000);
 }
 
 function crownBlock(S) {
@@ -719,7 +934,7 @@ function notFound(msg) {
 }
 
 // ── Router + rendering ───────────────────────────────────────
-const ROUTES = { '': viewNow, now: viewNow, seasons: viewSeasons, season: viewSeason, franchises: viewFranchises, franchise: viewFranchise, records: viewRecords, versus: viewVersus };
+const ROUTES = { '': viewNow, now: viewNow, matchup: viewMatchup, seasons: viewSeasons, season: viewSeason, franchises: viewFranchises, franchise: viewFranchise, records: viewRecords, versus: viewVersus };
 const LEGACY_VIEWS = { home: '', champions: 'seasons', standings: 'franchises', records: 'records', seasons: 'seasons', managers: 'franchises', compare: 'versus' };
 
 function currentParts() {
@@ -751,12 +966,14 @@ function render({ keepScroll = false } = {}) {
   });
 
   if (!samePage) {
-    const target = out.anchor ? document.getElementById(out.anchor) : (parts[0] === 'now' && parts[1] === 'standings' ? document.getElementById('standings') : null);
+    // #/now/standings and #/now/odds land on that module.
+    const target = out.anchor ? document.getElementById(out.anchor) : (parts[0] === 'now' && /^(standings|odds)$/.test(parts[1] || '') ? document.getElementById(parts[1]) : null);
     if (target) target.scrollIntoView(); else window.scrollTo(0, 0);
   }
   if (out.anchor) el.querySelectorAll('.chapnav .chip').forEach(c => c.classList.toggle('on', c.getAttribute('href') === '#/records/' + parts[1]));
   state.lastPath = path;
   renderChrome();
+  followMatchup(out.matchup || null);
 }
 
 function renderChrome() {
@@ -783,7 +1000,7 @@ function rebuild() {
 }
 
 // A content signature that ignores the fetch timestamp, so identical polls don't repaint.
-const signature = snap => (snap && snap.season ? JSON.stringify([snap.season.current_week, snap.season.is_finished, snap.season.standings, snap.season.matchups, (snap.transactions || []).length]) : '');
+const signature = snap => (snap && snap.season ? JSON.stringify([snap.season.current_week, snap.season.is_finished, snap.season.standings, snap.season.matchups, (snap.transactions || []).length, snap.rosters ? snap.rosters.teams : null]) : '');
 
 function onLive(snapshot, liveState) {
   state.liveState = liveState;

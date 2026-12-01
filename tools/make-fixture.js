@@ -1,5 +1,5 @@
 // Builds a realistic /api/live response WITHOUT talking to Yahoo, by replaying
-// the most recent archived season as if it were next year's, frozen at a chosen
+// the most recent finished season as if it were next year's, frozen at a chosen
 // moment. Used by `node tools/dev.js --fixture` and by the tests, so the live
 // UI can be built and checked in the offseason or without credentials.
 //
@@ -14,7 +14,9 @@ const path = require('path');
 
 function makeFixture({ week = 12, phase = 'mid', source } = {}) {
   const data = source || JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'league_data.json'), 'utf8'));
-  const base = data.seasons[data.seasons.length - 1];
+  // Replay the last season that was played to a finish: once the archive holds
+  // a season in progress, that one has no playoffs to replay.
+  const base = [...data.seasons].reverse().find(s => s.champion) || data.seasons[data.seasons.length - 1];
   const season = base.season + 1;
   const prefix = '999.l.1';
   const rekey = k => prefix + '.t.' + k.split('.t.')[1];
