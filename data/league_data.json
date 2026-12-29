@@ -1,6 +1,6 @@
 {
   "league_name": "BKGFFL",
-  "pulled_at": "2026-12-22 17:45:22",
+  "pulled_at": "2026-12-29 18:22:56",
   "seasons": [
     {
       "season": 2013,
@@ -22027,7 +22027,7 @@
       "num_playoff_teams": 6,
       "start_week": 1,
       "end_week": 17,
-      "current_week": 16,
+      "current_week": 17,
       "is_finished": false,
       "champion": null,
       "runner_up": null,
@@ -23703,29 +23703,113 @@
           "team1": {
             "team_key": "470.l.23030.t.1",
             "team_name": "Calabasas Cons",
-            "points": 0
+            "points": 76.9
           },
           "team2": {
             "team_key": "470.l.23030.t.5",
             "team_name": "Johnny Fantasy",
-            "points": 0
+            "points": 112.74
           },
-          "winner_team_key": "",
+          "winner_team_key": "470.l.23030.t.5",
           "is_playoffs": true,
           "is_consolation": false,
-          "is_championship": false,
-          "status": "preevent"
+          "is_championship": false
         },
         {
           "week": 16,
           "team1": {
             "team_key": "470.l.23030.t.3",
             "team_name": "Doobie Bros",
-            "points": 0
+            "points": 138.9
           },
           "team2": {
             "team_key": "470.l.23030.t.10",
             "team_name": "Team Beef",
+            "points": 122.68
+          },
+          "winner_team_key": "470.l.23030.t.3",
+          "is_playoffs": true,
+          "is_consolation": false,
+          "is_championship": false
+        },
+        {
+          "week": 16,
+          "team1": {
+            "team_key": "470.l.23030.t.8",
+            "team_name": "Make Joco Great Again (MJGA)",
+            "points": 96.38
+          },
+          "team2": {
+            "team_key": "470.l.23030.t.11",
+            "team_name": "Ted Dibiase",
+            "points": 81
+          },
+          "winner_team_key": "470.l.23030.t.8",
+          "is_playoffs": true,
+          "is_consolation": true,
+          "is_championship": false
+        },
+        {
+          "week": 16,
+          "team1": {
+            "team_key": "470.l.23030.t.9",
+            "team_name": "Opolos",
+            "points": 88.34
+          },
+          "team2": {
+            "team_key": "470.l.23030.t.12",
+            "team_name": "The Greek",
+            "points": 100.9
+          },
+          "winner_team_key": "470.l.23030.t.12",
+          "is_playoffs": true,
+          "is_consolation": false,
+          "is_championship": false
+        },
+        {
+          "week": 16,
+          "team1": {
+            "team_key": "470.l.23030.t.2",
+            "team_name": "98”",
+            "points": 99.14
+          },
+          "team2": {
+            "team_key": "470.l.23030.t.7",
+            "team_name": "LVC",
+            "points": 71.54
+          },
+          "winner_team_key": "470.l.23030.t.2",
+          "is_playoffs": true,
+          "is_consolation": true,
+          "is_championship": false
+        },
+        {
+          "week": 16,
+          "team1": {
+            "team_key": "470.l.23030.t.4",
+            "team_name": "Fuz Nuts U",
+            "points": 99.34
+          },
+          "team2": {
+            "team_key": "470.l.23030.t.6",
+            "team_name": "Crumb Bumbs",
+            "points": 85.26
+          },
+          "winner_team_key": "470.l.23030.t.4",
+          "is_playoffs": true,
+          "is_consolation": true,
+          "is_championship": false
+        },
+        {
+          "week": 17,
+          "team1": {
+            "team_key": "470.l.23030.t.1",
+            "team_name": "Calabasas Cons",
+            "points": 0
+          },
+          "team2": {
+            "team_key": "470.l.23030.t.9",
+            "team_name": "Opolos",
             "points": 0
           },
           "winner_team_key": "",
@@ -23735,10 +23819,10 @@
           "status": "preevent"
         },
         {
-          "week": 16,
+          "week": 17,
           "team1": {
-            "team_key": "470.l.23030.t.8",
-            "team_name": "Make Joco Great Again (MJGA)",
+            "team_key": "470.l.23030.t.6",
+            "team_name": "Crumb Bumbs",
             "points": 0
           },
           "team2": {
@@ -23753,10 +23837,10 @@
           "status": "preevent"
         },
         {
-          "week": 16,
+          "week": 17,
           "team1": {
-            "team_key": "470.l.23030.t.9",
-            "team_name": "Opolos",
+            "team_key": "470.l.23030.t.5",
+            "team_name": "Johnny Fantasy",
             "points": 0
           },
           "team2": {
@@ -23771,33 +23855,15 @@
           "status": "preevent"
         },
         {
-          "week": 16,
-          "team1": {
-            "team_key": "470.l.23030.t.2",
-            "team_name": "98”",
-            "points": 0
-          },
-          "team2": {
-            "team_key": "470.l.23030.t.7",
-            "team_name": "LVC",
-            "points": 0
-          },
-          "winner_team_key": "",
-          "is_playoffs": true,
-          "is_consolation": true,
-          "is_championship": false,
-          "status": "preevent"
-        },
-        {
-          "week": 16,
+          "week": 17,
           "team1": {
             "team_key": "470.l.23030.t.4",
             "team_name": "Fuz Nuts U",
             "points": 0
           },
           "team2": {
-            "team_key": "470.l.23030.t.6",
-            "team_name": "Crumb Bumbs",
+            "team_key": "470.l.23030.t.8",
+            "team_name": "Make Joco Great Again (MJGA)",
             "points": 0
           },
           "winner_team_key": "",
